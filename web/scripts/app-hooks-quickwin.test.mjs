@@ -476,4 +476,294 @@ export async function runAppHooksQuickwinTests(vite) {
     false,
     'App.tsx must not read coopRippleBufferRef.current during render'
   );
+
+  // 8. finishPaintStroke edge cases (REMAINING/HUE sort, stable prioritizeOnScreen, cross-color fill,
+  //    standard mode with pre-existing paintedRegionColors, Free Colour completion, already-completed re-stroke,
+  //    and partial stroke with snapshotId=null)
+  {
+    const baseSettings = {
+      hapticsEnabled: true,
+      autoAdvance: true,
+      paletteSort: 'ORIGINAL',
+      prioritizeOnScreen: false,
+    };
+    const viewport = { zoomScale: 1.4, panOffsetX: 20, panOffsetY: -15 };
+
+    // 8a. prioritizeOnScreen: true preserves stable getDockPalette order even when only color 3 is on-screen
+    {
+      const puzzle = makeTestPuzzle();
+      const { calls, effects } = makeRecorderEffects();
+      const res = finishPaintStroke(
+        {
+          puzzle,
+          nextFilled: new Set([101, 102]),
+          paintedRegionColors: new Map(),
+          activeColorId: 1,
+          isFreeColorMode: false,
+          wasPuzzleIncomplete: true,
+          snapshotId: 'snap-prio',
+          settings: { ...baseSettings, paletteSort: 'NUMBER', prioritizeOnScreen: true },
+          viewport,
+          visibleColorIds: new Set([3]),
+          filledRegionColorId: 1,
+        },
+        effects
+      );
+      assert.equal(res.didAutoAdvance, true);
+      assert.equal(
+        res.nextActiveColorId,
+        2,
+        'getDockPalette preserves deterministic basePalette order when prioritizeOnScreen is true'
+      );
+      assert.deepEqual(calls.autoAdvanced, [2]);
+    }
+
+    // 8b. paletteSort: 'REMAINING' advances to the incomplete color with the most remaining regions
+    {
+      const puzzle = makeTestPuzzle({
+        regions: [
+          { id: 101, colorId: 1, centroidX: 5, centroidY: 5, minX: 0, minY: 0, maxX: 10, maxY: 10, area: 50 },
+          { id: 102, colorId: 2, centroidX: 15, centroidY: 5, minX: 10, minY: 0, maxX: 20, maxY: 10, area: 50 },
+          { id: 103, colorId: 3, centroidX: 25, centroidY: 5, minX: 20, minY: 0, maxX: 30, maxY: 10, area: 50 },
+          { id: 104, colorId: 3, centroidX: 35, centroidY: 5, minX: 30, minY: 0, maxX: 40, maxY: 10, area: 50 },
+        ],
+      });
+      const { calls, effects } = makeRecorderEffects();
+      const res = finishPaintStroke(
+        {
+          puzzle,
+          nextFilled: new Set([101]),
+          paintedRegionColors: new Map(),
+          activeColorId: 1,
+          isFreeColorMode: false,
+          wasPuzzleIncomplete: true,
+          snapshotId: 'snap-remaining',
+          settings: { ...baseSettings, paletteSort: 'REMAINING' },
+          viewport,
+          visibleColorIds: new Set([2, 3]),
+          filledRegionColorId: 1,
+        },
+        effects
+      );
+      assert.equal(res.didAutoAdvance, true);
+      assert.equal(
+        res.nextActiveColorId,
+        3,
+        'REMAINING sort must auto-advance to color 3 (2 unfilled regions) over color 2 (1 unfilled region)'
+      );
+      assert.deepEqual(calls.autoAdvanced, [3]);
+    }
+
+    // 8c. Cross-color fill (filledRegionColorId=2 completes color 2 while activeColorId=1 still has unfilled regions)
+    {
+      const puzzle = makeTestPuzzle();
+      const { calls, effects } = makeRecorderEffects();
+      const res = finishPaintStroke(
+        {
+          puzzle,
+          nextFilled: new Set([101, 103]),
+          paintedRegionColors: new Map(),
+          activeColorId: 1,
+          isFreeColorMode: false,
+          wasPuzzleIncomplete: true,
+          snapshotId: 'snap-cross-color',
+          settings: baseSettings,
+          viewport,
+          visibleColorIds: new Set([1, 3]),
+          filledRegionColorId: 2,
+        },
+        effects
+      );
+      assert.equal(res.isComplete, false);
+      assert.equal(
+        res.hapticType,
+        'success',
+        'Completing filledRegionColorId=2 must still trigger success haptic'
+      );
+      assert.equal(
+        res.didAutoAdvance,
+        false,
+        'Active color 1 still has unfilled region 102 so it must not auto-advance'
+      );
+      assert.equal(res.nextActiveColorId, 1);
+      assert.equal(calls.autoAdvanced.length, 0);
+    }
+
+    // 8d. Standard mode with pre-existing paintedRegionColors still serializes paintedObj without customPalette/isFreeColor
+    {
+      const puzzle = makeTestPuzzle();
+      const { calls, effects } = makeRecorderEffects();
+      const res = finishPaintStroke(
+        {
+          puzzle,
+          nextFilled: new Set([101]),
+          paintedRegionColors: new Map([[101, 3]]),
+          activeColorId: 1,
+          isFreeColorMode: false,
+          wasPuzzleIncomplete: true,
+          snapshotId: 'snap-std-painted',
+          settings: baseSettings,
+          viewport,
+          visibleColorIds: new Set([1, 2, 3]),
+          filledRegionColorId: 1,
+        },
+        effects
+      );
+      assert.equal(res.isComplete, false);
+      assert.deepEqual(calls.updateSnapshotProgress[0][7], { 101: 3 });
+      assert.equal(calls.updateSnapshotProgress[0][8], undefined);
+      assert.equal(calls.updateSnapshotProgress[0][9], undefined);
+      assert.deepEqual(calls.saveActiveState[0].paintedRegionColors, { 101: 3 });
+      assert.equal(calls.saveActiveState[0].isFreeColorMode, false);
+    }
+
+    // 8e. Free Colour mode full puzzle completion persists paintedObj, customPalette, isFreeColor=true and triggers replay
+    {
+      const puzzle = makeTestPuzzle({ isFreeColor: true });
+      const { calls, effects } = makeRecorderEffects();
+      const painted = new Map([
+        [101, 1],
+        [102, 2],
+        [103, 3],
+        [104, 1],
+      ]);
+      const res = finishPaintStroke(
+        {
+          puzzle,
+          nextFilled: new Set([101, 102, 103, 104]),
+          paintedRegionColors: painted,
+          activeColorId: 1,
+          isFreeColorMode: true,
+          wasPuzzleIncomplete: true,
+          snapshotId: 'snap-free-done',
+          settings: baseSettings,
+          viewport,
+          visibleColorIds: new Set(),
+        },
+        effects
+      );
+      assert.equal(res.isComplete, true);
+      assert.equal(res.didAutoAdvance, false);
+      assert.equal(res.hapticType, 'success');
+      assert.deepEqual(calls.firstTimeCompletion, [
+        { wasIncomplete: true, isNowComplete: true, snapshotId: 'snap-free-done' },
+      ]);
+      assert.deepEqual(calls.replays, [[101, 102, 103, 104]]);
+      assert.deepEqual(calls.updateSnapshotProgress[0][7], { 101: 1, 102: 2, 103: 3, 104: 1 });
+      assert.equal(calls.updateSnapshotProgress[0][8], puzzle.palette);
+      assert.equal(calls.updateSnapshotProgress[0][9], true);
+      assert.equal(calls.saveActiveState[0].isFreeColorMode, true);
+    }
+
+    // 8f. Already-completed puzzle re-stroke preserves orderedFilledRegionIds and passes wasIncomplete=false
+    {
+      const puzzle = makeTestPuzzle();
+      const { calls, effects } = makeRecorderEffects();
+      const res = finishPaintStroke(
+        {
+          puzzle,
+          nextFilled: new Set([104, 102, 101, 103]),
+          paintedRegionColors: new Map(),
+          activeColorId: 2,
+          isFreeColorMode: false,
+          wasPuzzleIncomplete: false,
+          snapshotId: 'snap-restroke',
+          settings: baseSettings,
+          viewport,
+          visibleColorIds: new Set(),
+        },
+        effects
+      );
+      assert.equal(res.isComplete, true);
+      assert.deepEqual(res.orderedFilledRegionIds, [104, 102, 101, 103]);
+      assert.deepEqual(calls.firstTimeCompletion, [
+        { wasIncomplete: false, isNowComplete: true, snapshotId: 'snap-restroke' },
+      ]);
+      assert.deepEqual(calls.replays, [[104, 102, 101, 103]]);
+    }
+
+    // 8g. Partial stroke with snapshotId=null still triggers haptics & auto-advance while skipping persistence
+    {
+      const puzzle = makeTestPuzzle();
+      const { calls, effects } = makeRecorderEffects();
+      const res = finishPaintStroke(
+        {
+          puzzle,
+          nextFilled: new Set([101, 102]),
+          paintedRegionColors: new Map(),
+          activeColorId: 1,
+          isFreeColorMode: false,
+          wasPuzzleIncomplete: true,
+          snapshotId: null,
+          settings: baseSettings,
+          viewport,
+          visibleColorIds: new Set([2, 3]),
+          filledRegionColorId: 1,
+        },
+        effects
+      );
+      assert.equal(res.isComplete, false);
+      assert.equal(res.didAutoAdvance, true);
+      assert.equal(res.nextActiveColorId, 2);
+      assert.deepEqual(calls.haptics, [{ type: 'success', enabled: true }]);
+      assert.deepEqual(calls.autoAdvanced, [2]);
+      assert.equal(calls.updateSnapshotProgress.length, 0);
+      assert.equal(calls.setSnapshots.length, 0);
+      assert.equal(calls.saveActiveState.length, 0);
+    }
+  }
+
+  // 9. resolveCoopRoomWsUrl debug-override security matrix (HybridCoopRoomClient.ts)
+  {
+    const coopClientMod = await vite.ssrLoadModule('/src/services/coop/HybridCoopRoomClient.ts');
+    const { resolveCoopRoomWsUrl } = coopClientMod;
+
+    // 9a. Loopback page + capy_debug=1 + loopback ws:// override -> allowed
+    assert.equal(
+      resolveCoopRoomWsUrl(undefined, {
+        protocol: 'http:',
+        host: '127.0.0.1:4173',
+        hostname: '127.0.0.1',
+        search: '?skipTutorial=1&capy_debug=1&capy_ws_url=ws%3A%2F%2F127.0.0.1%3A4199%2Fapi%2Froom',
+      }),
+      'ws://127.0.0.1:4199/api/room',
+      'Loopback page with capy_debug=1 and loopback ws:// capy_ws_url must resolve to the mock WS URL'
+    );
+
+    // 9b. Loopback page without capy_debug=1 -> must ignore capy_ws_url and return null
+    assert.equal(
+      resolveCoopRoomWsUrl(undefined, {
+        protocol: 'http:',
+        host: '127.0.0.1:4173',
+        hostname: '127.0.0.1',
+        search: '?capy_ws_url=ws%3A%2F%2F127.0.0.1%3A4199%2Fapi%2Froom',
+      }),
+      null,
+      'Missing capy_debug=1 must keep loopback WS URL resolution disabled (null)'
+    );
+
+    // 9c. Loopback page + capy_debug=1 + non-loopback target -> rejected (null)
+    assert.equal(
+      resolveCoopRoomWsUrl(undefined, {
+        protocol: 'http:',
+        host: '127.0.0.1:4173',
+        hostname: '127.0.0.1',
+        search: '?capy_debug=1&capy_ws_url=wss%3A%2F%2Fevil.example%2Fws',
+      }),
+      null,
+      'Non-loopback capy_ws_url target must be rejected even with capy_debug=1'
+    );
+
+    // 9d. Production host ignores debug override completely
+    assert.equal(
+      resolveCoopRoomWsUrl(undefined, {
+        protocol: 'https:',
+        host: 'capypaint.com',
+        hostname: 'capypaint.com',
+        search: '?capy_debug=1&capy_ws_url=ws%3A%2F%2F127.0.0.1%3A4199%2Fapi%2Froom',
+      }),
+      'wss://capypaint.com/api/room',
+      'Production host must ignore capy_debug/capy_ws_url query overrides'
+    );
+  }
 }

@@ -813,7 +813,10 @@ export const BrowserStorageModal: React.FC<BrowserStorageModalProps> = ({
           </div>
         </div>
 
-        <div className="flex-1 overflow-y-auto p-3.5 sm:p-4 space-y-3">
+        <div
+          data-testid="storage-modal-body"
+          className="flex-1 overflow-y-auto p-3.5 sm:p-4 space-y-3"
+        >
           {errorMsg && (
             <div
               role="alert"

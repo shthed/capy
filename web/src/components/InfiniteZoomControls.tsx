@@ -198,6 +198,24 @@ export function resolveActiveInfiniteZoomDisplay(settings: {
   };
 }
 
+export function focusInfiniteZoomProviderSelect(): void {
+  if (typeof window === 'undefined' || typeof document === 'undefined') return;
+  let attempts = 0;
+  const scrollToProvider = () => {
+    const el = document.getElementById('iz-provider-select');
+    if (el) {
+      el.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      el.focus({ preventScroll: true });
+      return;
+    }
+    attempts += 1;
+    if (attempts < 15) {
+      window.setTimeout(scrollToProvider, 80);
+    }
+  };
+  window.setTimeout(scrollToProvider, 60);
+}
+
 interface SideToggleRowProps {
   sides: BorderExtensionSides;
   testIdPrefix: string;

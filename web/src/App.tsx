@@ -32,6 +32,7 @@ import { PaletteDock } from './components/PaletteDock';
 import { FloatingActions } from './components/FloatingActions';
 import { buildUnifiedRegionIndex } from './engine/UnifiedPuzzleLayers';
 import {
+  focusInfiniteZoomProviderSelect,
   InfiniteZoomToolbarButton,
   RegionSelectionBar,
   resolveActiveInfiniteZoomDisplay,
@@ -596,6 +597,7 @@ export const App: React.FC = () => {
     handleAfterStorageClear,
     handleRestoreStarterSample,
     handleResetProgress,
+    handleExportArtwork,
     handleExportPrintableSvg,
     handleExportSnapshotSvg,
     handleExportSnapshot,
@@ -841,6 +843,11 @@ export const App: React.FC = () => {
     setShowSettings(true);
   }, [markTutorialActionTried, triggerFeatureOffer]);
 
+  const handleExportArtworkWithTracking = useCallback(() => {
+    markTutorialActionTried('saves_export');
+    return handleExportArtwork();
+  }, [handleExportArtwork, markTutorialActionTried]);
+
   const handleBackToParentPuzzle = useCallback(() => {
     if (!parentSave) return;
     NativeBridge.haptic('tick', settingsRef.current.hapticsEnabled);
@@ -855,22 +862,7 @@ export const App: React.FC = () => {
   const handleOpenInfiniteZoomProviderSettings = useCallback(() => {
     setSettingsInitialTab(3);
     setShowSettings(true);
-    if (typeof window !== 'undefined' && typeof document !== 'undefined') {
-      let attempts = 0;
-      const scrollToProvider = () => {
-        const el = document.getElementById('iz-provider-select');
-        if (el) {
-          el.scrollIntoView({ behavior: 'smooth', block: 'center' });
-          el.focus({ preventScroll: true });
-          return;
-        }
-        attempts += 1;
-        if (attempts < 15) {
-          window.setTimeout(scrollToProvider, 80);
-        }
-      };
-      window.setTimeout(scrollToProvider, 60);
-    }
+    focusInfiniteZoomProviderSelect();
   }, []);
 
   const handleCloseSettings = useCallback(() => {
@@ -1347,6 +1339,8 @@ export const App: React.FC = () => {
             onShareProgressLink: handleShareProgressLink,
             onCopyCoopInviteLink: handleCopyCoopInviteLink,
             onExportPrintableSvg: puzzle ? handleExportPrintableSvg : undefined,
+            onExportArtwork:
+              puzzle && sourceImage ? handleExportArtworkWithTracking : undefined,
             onSyncCloudProgress: handleSyncCloudProgress,
           }}
         />

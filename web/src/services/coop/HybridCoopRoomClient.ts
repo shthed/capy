@@ -23,6 +23,7 @@ export interface LocationLike {
   protocol?: string;
   host?: string;
   hostname?: string;
+  search?: string;
 }
 
 export function resolveCoopRoomWsUrl(
@@ -49,6 +50,28 @@ export function resolveCoopRoomWsUrl(
   if (!locationLike?.hostname) return null;
 
   const hostname = locationLike.hostname.toLowerCase();
+  const isLoopbackHost =
+    hostname === 'localhost' || hostname === '127.0.0.1' || hostname === '[::1]';
+  if (isLoopbackHost && typeof locationLike.search === 'string' && locationLike.search.length > 0) {
+    try {
+      const params = new URLSearchParams(
+        locationLike.search.startsWith('?') ? locationLike.search : `?${locationLike.search}`
+      );
+      const rawDebug = (params.get('capy_debug') || '').trim().toLowerCase();
+      const debugWsUrl = (params.get('capy_ws_url') || '').trim();
+      if ((rawDebug === '1' || rawDebug === 'true') && debugWsUrl.length > 0) {
+        const parsed = new URL(debugWsUrl);
+        const proto = parsed.protocol.toLowerCase();
+        const host = parsed.hostname.toLowerCase();
+        if (proto === 'ws:' && (host === 'localhost' || host === '127.0.0.1' || host === '[::1]')) {
+          return parsed.toString();
+        }
+      }
+    } catch (err) {
+      reportSwallowed('coop.resolveDebugWsUrl', err);
+    }
+  }
+
   if (hostname === 'appassets.androidplatform.net') {
     return 'wss://capypaint.com/api/room';
   }
