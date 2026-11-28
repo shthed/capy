@@ -106,12 +106,14 @@ export async function createBootedContext(
     waitUntil = 'domcontentloaded',
     bootUrl = null,
     waitForPuzzle = true,
+    bypassCSP = false,
   } = {}
 ) {
   const context = await browser.newContext({
     viewport,
     hasTouch,
     acceptDownloads,
+    ...(bypassCSP ? { bypassCSP: true } : {}),
     ...(permissions.length > 0 ? { permissions } : {}),
   });
   try {
@@ -419,7 +421,7 @@ export async function longPressUndoForReplay(page, { timeout = 4000 } = {}) {
   try {
     await page.getByTestId('replay-controls-window').waitFor({ state: 'visible', timeout });
   } finally {
-    await page.mouse.up();
+    await page.mouse.up().catch(() => {});
   }
   return stableBox;
 }

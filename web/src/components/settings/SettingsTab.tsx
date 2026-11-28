@@ -260,6 +260,7 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
                   type="button"
                   title={item.label}
                   aria-label={`Canvas background: ${item.label}`}
+                  aria-pressed={isSelected}
                   onClick={() => {
                     updateSettings({ canvasBgColor: key, canvasBgArgb: item.argb });
                   }}

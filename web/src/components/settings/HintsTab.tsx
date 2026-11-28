@@ -138,6 +138,7 @@ export const HintsTab: React.FC<HintsTabProps> = ({ settings, onUpdateSettings }
                   type="button"
                   title={col.label}
                   aria-label={`Hint color: ${col.label}`}
+                  aria-pressed={isSelected}
                   onClick={() => updateSetting('hintColorArgb', hexToArgb(col.hex))}
                   className={`capy-color-dot w-8 h-8 sm:w-9 sm:h-9 rounded-full border-2 transition-all flex items-center justify-center cursor-pointer ${
                     isSelected

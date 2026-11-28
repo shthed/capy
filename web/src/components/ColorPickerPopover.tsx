@@ -152,6 +152,10 @@ export const ColorPickerPopover: React.FC<ColorPickerPopoverProps> = ({
       onClick={onClose}
     >
       <div
+        role="dialog"
+        aria-modal="true"
+        aria-label="Color picker"
+        data-testid="color-picker-popover"
         className="w-full max-w-sm max-h-[calc(100dvh-1.5rem)] flex flex-col rounded-2xl bg-slate-900 border border-slate-700/80 shadow-2xl overflow-hidden animate-in zoom-in-95 duration-150 text-slate-200 select-none"
         onClick={(e) => e.stopPropagation()}
       >
