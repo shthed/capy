@@ -140,10 +140,104 @@ export async function runGameplaySettingsReplayE2e(ctx) {
       { x: startX, y: startY }
     );
 
+    // Real 2-finger pinch-to-zoom via Chromium CDP Input.dispatchTouchEvent
+    await page.keyboard.press('0');
+    await page.waitForFunction(
+      () => Math.abs((JSON.parse(localStorage.getItem('capy_active_session_v8') || '{}').zoomScale ?? 1) - 1) < 0.01,
+      null,
+      { timeout: 3000 }
+    );
+    const pinchCanvasBox = await getStableBoundingBox(page.locator('canvas'));
+    assert.ok(pinchCanvasBox, 'Expected stable bounding box for canvas before 2-finger pinch-to-zoom');
+    const pinchCx = Math.round(pinchCanvasBox.x + pinchCanvasBox.width / 2);
+    const pinchCy = Math.round(pinchCanvasBox.y + pinchCanvasBox.height / 2);
+    const cdp = await context.newCDPSession(page);
+    try {
+      // Spread fingers (60px -> 240px apart) to zoom in
+      await cdp.send('Input.dispatchTouchEvent', {
+        type: 'touchStart',
+        touchPoints: [
+          { id: 0, x: pinchCx - 30, y: pinchCy },
+          { id: 1, x: pinchCx + 30, y: pinchCy },
+        ],
+      });
+      for (const halfSpan of [52, 75, 98, 120]) {
+        await cdp.send('Input.dispatchTouchEvent', {
+          type: 'touchMove',
+          touchPoints: [
+            { id: 0, x: pinchCx - halfSpan, y: pinchCy },
+            { id: 1, x: pinchCx + halfSpan, y: pinchCy },
+          ],
+        });
+        await waitForAnimationFrames(page, 1);
+      }
+      await cdp.send('Input.dispatchTouchEvent', {
+        type: 'touchEnd',
+        touchPoints: [],
+      });
+      await page.waitForFunction(
+        () => (JSON.parse(localStorage.getItem('capy_active_session_v8') || '{}').zoomScale ?? 1) > 1.5,
+        null,
+        { timeout: 4000 }
+      );
+      const zoomAfterSpread = await page.evaluate(
+        () => JSON.parse(localStorage.getItem('capy_active_session_v8') || '{}').zoomScale ?? 1
+      );
+      assert.ok(
+        zoomAfterSpread > 1.5,
+        `Expected 2-finger spread gesture to zoom > 1.5x, got ${zoomAfterSpread}`
+      );
+
+      // Pinch fingers inward (240px -> 80px apart) to zoom out
+      await cdp.send('Input.dispatchTouchEvent', {
+        type: 'touchStart',
+        touchPoints: [
+          { id: 0, x: pinchCx - 120, y: pinchCy },
+          { id: 1, x: pinchCx + 120, y: pinchCy },
+        ],
+      });
+      for (const halfSpan of [100, 80, 60, 40]) {
+        await cdp.send('Input.dispatchTouchEvent', {
+          type: 'touchMove',
+          touchPoints: [
+            { id: 0, x: pinchCx - halfSpan, y: pinchCy },
+            { id: 1, x: pinchCx + halfSpan, y: pinchCy },
+          ],
+        });
+        await waitForAnimationFrames(page, 1);
+      }
+      await cdp.send('Input.dispatchTouchEvent', {
+        type: 'touchEnd',
+        touchPoints: [],
+      });
+      await page.waitForFunction(
+        (prevZoom) =>
+          (JSON.parse(localStorage.getItem('capy_active_session_v8') || '{}').zoomScale ?? 1) <
+          prevZoom - 0.3,
+        zoomAfterSpread,
+        { timeout: 4000 }
+      );
+      const zoomAfterPinch = await page.evaluate(
+        () => JSON.parse(localStorage.getItem('capy_active_session_v8') || '{}').zoomScale ?? 1
+      );
+      assert.ok(
+        zoomAfterPinch < zoomAfterSpread - 0.3,
+        `Expected 2-finger pinch gesture to zoom out below ${zoomAfterSpread - 0.3}, got ${zoomAfterPinch}`
+      );
+    } finally {
+      await cdp.detach().catch(() => {});
+    }
+    await page.keyboard.press('0');
+    await page.waitForFunction(
+      () => Math.abs((JSON.parse(localStorage.getItem('capy_active_session_v8') || '{}').zoomScale ?? 1) - 1) < 0.01,
+      null,
+      { timeout: 3000 }
+    );
+
     const paintBtn = await page.waitForSelector('[data-testid="paint-mode-btn"]');
     await paintBtn.click();
     await paintBtn.click();
-    logE2ePass('Palette selection, region tap coloring, double-tap zoom, pan momentum, and Paint Mode verified.');
+    logE2ePass('Palette selection, region tap coloring, double-tap zoom, 2-finger pinch-to-zoom, pan momentum, and Paint Mode verified.');
 
     // -------------------------------------------------------------------------
     // 5. 5-Tab SettingsModal Isolation, Enable Undo Toggle & Tab Persistence
@@ -458,7 +552,13 @@ export async function runGameplaySettingsReplayE2e(ctx) {
     assert.equal(await page.getByTestId('release-channel-card').count(), 0, 'Settings tab must not duplicate release-channel-card');
     assert.equal(await page.getByText('Highlight Style').count(), 0, 'Settings tab must not leak Hints content');
 
-    await page.locator('button[aria-label="Canvas background: Charcoal"]').first().click();
+    const charcoalBgBtn = page.locator('button[aria-label="Canvas background: Charcoal"]').first();
+    await charcoalBgBtn.click();
+    assert.equal(
+      await charcoalBgBtn.getAttribute('aria-pressed'),
+      'true',
+      'Clicking Charcoal canvas background preset must set aria-pressed="true"'
+    );
     for (const switchTestId of ['setting-show-zoom-buttons', 'setting-show-reset-view-button']) {
       const sw = page.getByTestId(switchTestId);
       assert.equal(await sw.getAttribute('role'), 'switch', `${switchTestId} must expose role="switch"`);
@@ -535,7 +635,7 @@ export async function runGameplaySettingsReplayE2e(ctx) {
     assert.equal(await page.getByText('Canvas Background').count(), 0, 'Hints tab must not render Settings content');
     const amberSwatchActive = await page.evaluate(() => {
       const amberBtn = document.querySelector('[data-testid="hints-section-style"] button[title="Amber"]');
-      return Boolean(amberBtn && amberBtn.className.includes('scale-110'));
+      return Boolean(amberBtn && amberBtn.getAttribute('aria-pressed') === 'true');
     });
     assert.equal(amberSwatchActive, true, 'Fresh install hintColorArgb (0xfff59e0b) must match first Amber preset swatch');
 
@@ -1192,9 +1292,73 @@ export async function runGameplaySettingsReplayE2e(ctx) {
       'Idea feedback banner must confirm local puzzle notebook save without queue claim'
     );
 
-    await page.keyboard.press('Escape');
-    await page.getByTestId('settings-modal-close').waitFor({ state: 'hidden', timeout: 3000 });
-    logE2ePass('Gallery search, category chips, Store-clean Create tab gating, and community idea moderation verified.');
+    // Live Create-tab Regenerate across non-default segmentation strategies (MOSAIC_CEL & POSTERIZED)
+    await page.getByRole('button', { name: /Mosaic Cells/ }).click();
+    await page.getByTestId('detail-preset-low').click();
+    await page.getByRole('button', { name: 'Regenerate Artwork with Settings' }).click();
+    await page.getByTestId('settings-modal-close').waitFor({ state: 'hidden', timeout: 10000 });
+    await waitForPuzzleLoaded(page);
+    await page.waitForFunction(
+      () => JSON.parse(localStorage.getItem('capy_user_settings_v8') || '{}').generatorConfig?.algorithm === 'MOSAIC_CEL',
+      null,
+      { timeout: 10000 }
+    );
+    const mosaicStats = await page.evaluate(async () => {
+      const active = JSON.parse(localStorage.getItem('capy_active_session_v8') || '{}');
+      const puzzle = active.activeSnapshotId
+        ? await window.capyStorage.loadPuzzleData(active.activeSnapshotId)
+        : null;
+      const regions = puzzle?.regions || [];
+      return {
+        algorithm: JSON.parse(localStorage.getItem('capy_user_settings_v8') || '{}').generatorConfig?.algorithm,
+        count: regions.length,
+        sig: regions
+          .slice(0, 12)
+          .map((r) => `${Math.round(r.area)}:${Math.round(r.centroidX)},${Math.round(r.centroidY)}`)
+          .join('|'),
+      };
+    });
+    assert.equal(mosaicStats.algorithm, 'MOSAIC_CEL');
+    assert.ok(mosaicStats.count > 0, `Expected MOSAIC_CEL regenerate to produce > 0 regions, got ${mosaicStats.count}`);
+
+    await settingsBtn.click();
+    await page.getByTestId('settings-tab-create').waitFor({ state: 'visible', timeout: 3000 });
+    await page.getByTestId('settings-tab-create').click();
+    await page.getByRole('button', { name: /Posterized/ }).click();
+    await page.getByTestId('detail-preset-low').click();
+    await page.getByRole('button', { name: 'Regenerate Artwork with Settings' }).click();
+    await page.getByTestId('settings-modal-close').waitFor({ state: 'hidden', timeout: 10000 });
+    await waitForPuzzleLoaded(page);
+    await page.waitForFunction(
+      () => JSON.parse(localStorage.getItem('capy_user_settings_v8') || '{}').generatorConfig?.algorithm === 'POSTERIZED',
+      null,
+      { timeout: 10000 }
+    );
+    const posterizedStats = await page.evaluate(async () => {
+      const active = JSON.parse(localStorage.getItem('capy_active_session_v8') || '{}');
+      const puzzle = active.activeSnapshotId
+        ? await window.capyStorage.loadPuzzleData(active.activeSnapshotId)
+        : null;
+      const regions = puzzle?.regions || [];
+      return {
+        algorithm: JSON.parse(localStorage.getItem('capy_user_settings_v8') || '{}').generatorConfig?.algorithm,
+        count: regions.length,
+        sig: regions
+          .slice(0, 12)
+          .map((r) => `${Math.round(r.area)}:${Math.round(r.centroidX)},${Math.round(r.centroidY)}`)
+          .join('|'),
+      };
+    });
+    assert.equal(posterizedStats.algorithm, 'POSTERIZED');
+    assert.ok(
+      posterizedStats.count > 0,
+      `Expected POSTERIZED regenerate to produce > 0 regions, got ${posterizedStats.count}`
+    );
+    assert.ok(
+      mosaicStats.count !== posterizedStats.count || mosaicStats.sig !== posterizedStats.sig,
+      `Expected MOSAIC_CEL and POSTERIZED regenerates to produce distinct region geometry (${mosaicStats.count} vs ${posterizedStats.count})`
+    );
+    logE2ePass('Gallery search, category chips, Store-clean Create tab gating, community idea moderation & live MOSAIC_CEL/POSTERIZED regeneration verified.');
   } finally {
     if (ownBoot) await context.close();
   }
