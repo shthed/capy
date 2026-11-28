@@ -380,11 +380,21 @@ export function computeZoomInSubdivisionParams(opts: {
     cfg.minRegionArea > 0
       ? Math.floor(cfg.minRegionArea)
       : 48;
-  const baseMinArea = Math.max(16, Math.min(40, Math.round(configuredMinArea * 0.75)));
   const safeMasked =
     Number.isFinite(opts.maskedPixelCount) && opts.maskedPixelCount > 0
       ? Math.floor(opts.maskedPixelCount)
       : 0;
+  const isHighDetail = cfg?.paletteDetail === 'HIGH' || configuredMinArea <= 28;
+  const isLowDetail = cfg?.paletteDetail === 'LOW' || configuredMinArea >= 64;
+  const areaRatioFloor = isHighDetail ? 0.00018 : isLowDetail ? 0.0006 : 0.00035;
+  const areaCapCeiling = isHighDetail ? 110 : isLowDetail ? 360 : 220;
+  const proportionalFloor =
+    safeMasked >= 40_000 ? Math.min(areaCapCeiling, Math.round(safeMasked * areaRatioFloor)) : 0;
+  const baseMinArea = Math.max(
+    16,
+    proportionalFloor,
+    Math.min(areaCapCeiling, Math.round(configuredMinArea * 0.75))
+  );
   const adaptiveCap =
     safeMasked > 0 ? Math.max(12, Math.floor(safeMasked / (targetSubRegions * 8))) : baseMinArea;
   const minRegionArea = Math.max(12, Math.min(baseMinArea, adaptiveCap));
@@ -1290,6 +1300,16 @@ export async function compositeAndSubdivideZoomOut(opts: {
     composited.height
   );
 
+  let borderMaskedPixels = 0;
+  for (let i = 0; i < borderMask.length; i++) {
+    if (borderMask[i] === 1) borderMaskedPixels++;
+  }
+  const zoomOutBudget = computeZoomInSubdivisionParams({
+    maskedPixelCount: borderMaskedPixels,
+    basePuzzleRegionCount: targetSubRegions,
+    generatorConfig,
+  });
+
   const outerSubResult = await PuzzleWorkerService.subdivideMaskedRegion(
     {
       rgbaData: composited.rgba,
@@ -1299,6 +1319,7 @@ export async function compositeAndSubdivideZoomOut(opts: {
       existingPalette: basePuzzle.palette,
       isFreeColor: isFree,
       targetSubRegions,
+      minRegionArea: zoomOutBudget.minRegionArea,
       generatorConfig,
     },
     (prog, status) => {

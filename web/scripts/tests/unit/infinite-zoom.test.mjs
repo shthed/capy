@@ -2505,6 +2505,123 @@ function testSubdividerEdgeCasesAndEngineParity(subdividerMod, selectionMod, cod
       minRegionArea: 2,
     });
     assert.equal(tinyRes1.regions.length, 1, 'targetSubRegions=1 on 4x4 mask must yield exactly 1 region');
+
+    // Simple cartoon line art with anti-aliased dark-brown fur outlines must NOT explode into tiny speckles
+    const faceW = 320;
+    const faceH = 320;
+    const faceMask = new Uint8Array(faceW * faceH);
+    const faceRgba = new Uint8ClampedArray(faceW * faceH * 4);
+    const facePalette = [
+      { id: 1, hex: '#B87442', isLight: false, argb: 0xffb87442, r: 184, g: 116, b: 66 },
+      { id: 2, hex: '#8F5027', isLight: false, argb: 0xff8f5027, r: 143, g: 80, b: 39 },
+      { id: 3, hex: '#D49A6A', isLight: true, argb: 0xffd49a6a, r: 212, g: 154, b: 106 },
+      { id: 4, hex: '#3D2415', isLight: false, argb: 0xff3d2415, r: 61, g: 36, b: 21 },
+      { id: 5, hex: '#F5EFE6', isLight: true, argb: 0xfff5efe6, r: 245, g: 239, b: 230 },
+    ];
+    let faceMaskedCount = 0;
+    for (let y = 0; y < faceH; y++) {
+      for (let x = 0; x < faceW; x++) {
+        const idx = y * faceW + x;
+        const dx = x - 160;
+        const dy = y - 160;
+        if (dx * dx + dy * dy > 140 * 140) continue;
+        faceMask[idx] = 1;
+        faceMaskedCount++;
+
+        // Base flat fur fields + eye + specular dot
+        let r = 184, g = 116, b = 66;
+        if (x > 165 && y < 170) {
+          r = 212; g = 154; b = 106;
+        } else if (y > 195 + Math.sin(x * 0.08) * 14) {
+          r = 143; g = 80; b = 39;
+        }
+        const eyeDist = Math.hypot(x - 215, y - 120);
+        if (eyeDist <= 22) {
+          r = 61; g = 36; b = 21;
+          if (Math.hypot(x - 222, y - 114) <= 7) {
+            r = 245; g = 239; b = 230;
+          }
+        }
+        // Anti-aliased dark-brown cartoon line-art fur zig-zags (core + soft 2px blended halo)
+        const strokeDist = Math.min(
+          Math.abs(y - (110 + Math.sin(x * 0.14) * 10)),
+          Math.abs(y - (165 + Math.cos(x * 0.12) * 12)),
+          Math.abs(x - (165 + Math.sin(y * 0.15) * 6))
+        );
+        if (strokeDist < 3.4) {
+          const blend = strokeDist < 1.3 ? 1.0 : Math.max(0, 1 - (strokeDist - 1.3) / 2.1);
+          r = Math.round(r * (1 - blend) + 61 * blend);
+          g = Math.round(g * (1 - blend) + 36 * blend);
+          b = Math.round(b * (1 - blend) + 21 * blend);
+        }
+        const off = idx * 4;
+        faceRgba[off] = r;
+        faceRgba[off + 1] = g;
+        faceRgba[off + 2] = b;
+        faceRgba[off + 3] = 255;
+      }
+    }
+    const faceMinArea = Math.max(48, Math.round(faceMaskedCount * 0.00035));
+    const faceSub = subdivideMaskedRegion({
+      rgbaData: faceRgba,
+      cropWidth: faceW,
+      cropHeight: faceH,
+      cropMask: faceMask,
+      existingPalette: facePalette,
+      targetSubRegions: 200,
+      minRegionArea: faceMinArea,
+    });
+    assert.ok(
+      faceSub.regions.length >= 3 && faceSub.regions.length <= 28,
+      `Simple anti-aliased cartoon line art must stay clean (3..28 regions, not tiny speckles; got ${faceSub.regions.length})`
+    );
+    const faceColorById = new Map(faceSub.regions.map((r) => [r.id, r.colorId]));
+    for (const r of faceSub.regions) {
+      assert.ok(
+        r.area >= faceMinArea,
+        `Simple line art sub-region ${r.id} must not be a tiny speckle (area=${r.area} < ${faceMinArea})`
+      );
+    }
+    for (let y = 0; y < faceH; y++) {
+      for (let x = 0; x < faceW - 1; x++) {
+        const a = faceSub.localRegionMap[y * faceW + x];
+        const b = faceSub.localRegionMap[y * faceW + x + 1];
+        if (a > 0 && b > 0 && a !== b) {
+          assert.notEqual(
+            faceColorById.get(a),
+            faceColorById.get(b),
+            `Adjacent harmonized sub-regions ${a} and ${b} must not share the same colorId`
+          );
+        }
+      }
+    }
+
+    // Flat single-color patch with subtle compression noise must yield 1 clean region (no invented details)
+    const flatW = 96;
+    const flatH = 96;
+    const flatMask = new Uint8Array(flatW * flatH).fill(1);
+    const flatRgba = new Uint8ClampedArray(flatW * flatH * 4);
+    for (let i = 0; i < flatW * flatH; i++) {
+      const jitter = (i % 5) - 2;
+      flatRgba[i * 4] = 184 + jitter;
+      flatRgba[i * 4 + 1] = 116 - jitter;
+      flatRgba[i * 4 + 2] = 66 + jitter;
+      flatRgba[i * 4 + 3] = 255;
+    }
+    const flatSub = subdivideMaskedRegion({
+      rgbaData: flatRgba,
+      cropWidth: flatW,
+      cropHeight: flatH,
+      cropMask: flatMask,
+      existingPalette: facePalette,
+      targetSubRegions: 200,
+      minRegionArea: 48,
+    });
+    assert.equal(
+      flatSub.regions.length,
+      1,
+      `Flat no-detail patch must consolidate to 1 region instead of inventing fake details (got ${flatSub.regions.length})`
+    );
 }
 
 function testAlphaMaskPuzzleGenerator(generatorMod, typesMod) {

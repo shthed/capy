@@ -15,6 +15,10 @@ import { buildBorderMapFromRegionMap } from '../services/CapyCodec';
 import { ColorQuantizer } from './ColorQuantizer';
 import { AutoPuzzleGenerator } from './PuzzleGenerator';
 import {
+  consolidateHarmonizedSubRegions,
+  estimateInteriorDominantColors,
+} from './maskedSubdivisionConsolidator';
+import {
   MAX_DELTA_REGION_ENTRIES,
   MAX_NESTED_LAYERS,
   MAX_PUZZLE_PIXELS,
@@ -474,6 +478,8 @@ function prepareMaskedSubdivisionBuffers(
 }
 
 function buildSubdivisionGeneratorConfig(
+  effectiveRgba: Uint8ClampedArray,
+  activeMask: Uint8Array,
   cropWidth: number,
   cropHeight: number,
   maskedCount: number,
@@ -500,9 +506,28 @@ function buildSubdivisionGeneratorConfig(
     cfg && typeof cfg.colorCount === 'number' && Number.isFinite(cfg.colorCount)
       ? Math.max(1, Math.min(64, Math.floor(cfg.colorCount)))
       : rawDesiredK;
-  const effectiveColorCount = Math.max(1, Math.min(requestedColorCount, areaLimitedK));
-  const paletteDetail =
+  let effectiveColorCount = Math.max(1, Math.min(requestedColorCount, areaLimitedK));
+  let paletteDetail: GeneratorConfig['paletteDetail'] =
     cfg?.paletteDetail && cfg.paletteDetail !== 'CUSTOM' ? cfg.paletteDetail : 'CUSTOM';
+
+  // On flat/cel line art, avoid forcing 12..24 K-Means clusters onto a 4..6 color patch
+  // (which otherwise invents fake clusters along anti-aliased ink/outline transitions).
+  if (cfg?.paletteDetail !== 'CUSTOM' && maskedCount >= 4096 && effectiveColorCount > 2) {
+    const complexity = estimateInteriorDominantColors(
+      effectiveRgba,
+      cropWidth,
+      cropHeight,
+      activeMask,
+      maskedCount
+    );
+    if (complexity.dominantColorCount > 0 && complexity.smoothRatio >= 0.45) {
+      const interiorCap = Math.max(2, complexity.dominantColorCount + 2);
+      if (interiorCap < effectiveColorCount) {
+        effectiveColorCount = interiorCap;
+        paletteDetail = 'CUSTOM';
+      }
+    }
+  }
 
   return {
     algorithm: cfg?.algorithm ?? DEFAULT_GENERATOR_CONFIG.algorithm,
@@ -570,6 +595,8 @@ export function subdivideMaskedRegion(
   const reuseDeltaE = Math.max(0, sanitizeFiniteNumber(params.reuseDeltaE, DEFAULT_REUSE_DELTA_E));
 
   const effectiveConfig = buildSubdivisionGeneratorConfig(
+    effectiveRgba,
+    activeMask,
     safeWidth,
     safeHeight,
     maskedCount,
@@ -596,7 +623,7 @@ export function subdivideMaskedRegion(
   );
 
   onProgress?.(0.94, 'Harmonizing sub-region palette...');
-  const { palette, addedSwatches } = isFreeColor
+  const initialColors = isFreeColor
     ? assignFreeColorIds(
         generated.regions,
         generated.regionMap,
@@ -613,14 +640,44 @@ export function subdivideMaskedRegion(
         reuseDeltaE
       );
 
-  onProgress?.(1.0, `Subdivided into ${generated.regions.length} detail regions.`);
+  let finalRegionMap = generated.regionMap;
+  let finalRegions = generated.regions;
+  let finalPalette = initialColors.palette;
+  let finalAddedSwatches = initialColors.addedSwatches;
+
+  if (!isFreeColor && finalRegions.length > 1 && finalPalette.length > 0) {
+    const consolidated = consolidateHarmonizedSubRegions({
+      localRegionMap: finalRegionMap,
+      regions: finalRegions,
+      palette: finalPalette,
+      width: safeWidth,
+      height: safeHeight,
+      activeMask,
+      maskedCount,
+      minRegionArea,
+      maxRegions: targetSubRegions,
+      lineHandling: effectiveConfig.lineHandling || 'ABSORB_LINES',
+    });
+    finalRegionMap = consolidated.localRegionMap;
+    finalRegions = consolidated.regions;
+    const pruned = pruneUnusedAddedSwatches(
+      finalRegions,
+      existingPalette,
+      finalPalette,
+      finalAddedSwatches
+    );
+    finalPalette = pruned.palette;
+    finalAddedSwatches = pruned.addedSwatches;
+  }
+
+  onProgress?.(1.0, `Subdivided into ${finalRegions.length} detail regions.`);
   return {
     width: safeWidth,
     height: safeHeight,
-    localRegionMap: generated.regionMap,
-    regions: generated.regions,
-    palette,
-    addedSwatches,
+    localRegionMap: finalRegionMap,
+    regions: finalRegions,
+    palette: finalPalette,
+    addedSwatches: finalAddedSwatches,
   };
 }
 
