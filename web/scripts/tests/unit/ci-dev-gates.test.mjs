@@ -1220,7 +1220,32 @@ export async function runCiDevWorkflowTests({ projectRoot, logUnitStart, logUnit
       'utf8'
     );
     assert.equal(deployYaml.includes('github.event.inputs.target_branch'), true);
-    assert.equal(deployYaml.includes('actions/cache@v6'), true);
+    assert.equal(
+      /uses:\s+actions\/cache@[0-9a-f]{40}\s+#\s*v6\b/.test(deployYaml),
+      true,
+      'deploy-branch.yml must pin actions/cache to a 40-char commit SHA with # v6 comment'
+    );
+    const pinnedWorkflowDir = path.resolve(projectRoot, '../.github/workflows');
+    const pinnedWorkflowFiles = fs
+      .readdirSync(pinnedWorkflowDir)
+      .filter((name) => name.endsWith('.yml') || name.endsWith('.yaml'));
+    assert.ok(pinnedWorkflowFiles.length > 0, 'Expected GitHub Actions workflow files');
+    let pinnedUsesCount = 0;
+    for (const wfFile of pinnedWorkflowFiles) {
+      const wfText = fs.readFileSync(path.join(pinnedWorkflowDir, wfFile), 'utf8');
+      for (const line of wfText.split(/\r?\n/)) {
+        const match = /^\s*(?:-\s+)?uses:\s+(.+)$/.exec(line);
+        if (!match) continue;
+        const ref = match[1].trim();
+        assert.match(
+          ref,
+          /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_./-]+@[0-9a-f]{40}\s+#\s*v\d+$/,
+          `Workflow ${wfFile} must pin third-party action "${ref}" to a 40-char commit SHA with # vN comment`
+        );
+        pinnedUsesCount += 1;
+      }
+    }
+    assert.ok(pinnedUsesCount >= 69, `Expected >= 69 SHA-pinned uses refs across workflows, got ${pinnedUsesCount}`);
     assert.equal(
       deployYaml.includes("github.base_ref == 'main' || (github.base_ref == 'beta' && needs.prepare.outputs.has_web_changes == 'true')"),
       true

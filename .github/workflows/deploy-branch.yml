@@ -67,7 +67,7 @@ jobs:
     steps:
       - name: Determine deployment target
         id: target
-        uses: actions/github-script@v9
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9
         env:
           BASE_PREVIEW_URL: https://${{ github.repository_owner }}.github.io/${{ github.event.repository.name }}
         with:
@@ -390,13 +390,13 @@ jobs:
     steps:
       - name: Check out source
         if: needs.prepare.outputs.skip != 'true' || needs.prepare.outputs.is_docs_only == 'true' || needs.prepare.outputs.is_main_sync == 'true'
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           ref: ${{ needs.prepare.outputs.checkout_ref }}
 
       - name: Use Node.js 22
         if: needs.prepare.outputs.skip != 'true' && needs.prepare.outputs.is_main_sync != 'true'
-        uses: actions/setup-node@v7
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7
         with:
           node-version: '22'
           cache: 'npm'
@@ -404,7 +404,7 @@ jobs:
 
       - name: Use Node.js 22 (fast-path sanity)
         if: (needs.prepare.outputs.skip == 'true' && needs.prepare.outputs.is_docs_only == 'true') || needs.prepare.outputs.is_main_sync == 'true'
-        uses: actions/setup-node@v7
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7
         with:
           node-version: '22'
 
@@ -416,7 +416,7 @@ jobs:
       - name: Cache web node_modules
         id: node-modules-cache
         if: needs.prepare.outputs.skip != 'true' && needs.prepare.outputs.is_main_sync != 'true'
-        uses: actions/cache@v6
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
         with:
           path: web/node_modules
           key: ${{ runner.os }}-node22-modules-${{ hashFiles('web/package-lock.json') }}
@@ -444,7 +444,7 @@ jobs:
 
       - name: Upload web dist artifact
         if: needs.prepare.outputs.skip != 'true' && needs.prepare.outputs.is_main_sync != 'true'
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: web-dist-${{ github.run_attempt }}
           path: web/dist
@@ -461,24 +461,24 @@ jobs:
       contents: read
     steps:
       - name: Check out source
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           ref: ${{ needs.prepare.outputs.checkout_ref }}
 
       - name: Download web dist artifact
-        uses: actions/download-artifact@v8
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
           name: web-dist-${{ github.run_attempt }}
           path: web/dist
 
       - name: Set up JDK 17
-        uses: actions/setup-java@v6
+        uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6
         with:
           distribution: 'temurin'
           java-version: '17'
 
       - name: Setup Gradle
-        uses: gradle/actions/setup-gradle@v6
+        uses: gradle/actions/setup-gradle@8da46b539cd8fe6ab27ca75128919a18d757604c # v6
         with:
           cache-read-only: ${{ github.ref != 'refs/heads/main' && github.ref != 'refs/heads/beta' }}
 
@@ -501,7 +501,7 @@ jobs:
           cp app/build/outputs/apk/debug/app-debug.apk staging/apk/capy.apk
 
       - name: Upload build artifacts
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: build-artifacts-${{ github.run_attempt }}
           path: staging
@@ -518,12 +518,12 @@ jobs:
       contents: read
     steps:
       - name: Check out source
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           ref: ${{ needs.prepare.outputs.checkout_ref }}
 
       - name: Use Node.js 22
-        uses: actions/setup-node@v7
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7
         with:
           node-version: '22'
           cache: 'npm'
@@ -531,20 +531,20 @@ jobs:
 
       - name: Cache web node_modules
         id: node-modules-cache
-        uses: actions/cache@v6
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
         with:
           path: web/node_modules
           key: ${{ runner.os }}-node22-modules-${{ hashFiles('web/package-lock.json') }}
 
       - name: Cache Playwright Chromium
         id: playwright-cache
-        uses: actions/cache@v6
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
         with:
           path: ~/.cache/ms-playwright
           key: ${{ runner.os }}-playwright-${{ hashFiles('web/package-lock.json') }}
 
       - name: Download web dist artifact
-        uses: actions/download-artifact@v8
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
           name: web-dist-${{ github.run_attempt }}
           path: web/dist
@@ -599,7 +599,7 @@ jobs:
       pull-requests: write
     steps:
       - name: Checkout PR manifest scripts
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           ref: ${{ needs.prepare.outputs.checkout_ref }}
           sparse-checkout: |
@@ -608,7 +608,7 @@ jobs:
 
       - name: Resolve build artifact name
         id: build_artifact
-        uses: actions/github-script@v9
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9
         env:
           CURRENT_RUN_ATTEMPT: ${{ github.run_attempt }}
         with:
@@ -641,7 +641,7 @@ jobs:
             core.setFailed(`Unable to find any non-expired build-artifacts-* artifact for workflow run ${context.runId}.`);
 
       - name: Download build artifacts
-        uses: actions/download-artifact@v8
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
           name: ${{ steps.build_artifact.outputs.name }}
           path: staging
@@ -723,14 +723,14 @@ jobs:
           ls -lah "${LIST_PATH}" | tee -a deployment-directory-listing.txt
 
       - name: Upload Pages artifact
-        uses: actions/upload-pages-artifact@v5
+        uses: actions/upload-pages-artifact@fc324d3547104276b827a68afc52ff2a11cc49c9 # v5
         with:
           path: pages
           name: github-pages-${{ github.run_attempt }}
           include-hidden-files: true
 
       - name: Wait for Pages artifact index visibility
-        uses: actions/github-script@v9
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9
         env:
           ARTIFACT_NAME: github-pages-${{ github.run_attempt }}
         with:
@@ -763,7 +763,7 @@ jobs:
       - name: Deploy to GitHub Pages
         id: deployment
         continue-on-error: true
-        uses: actions/deploy-pages@v5
+        uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # v5
         with:
           artifact_name: github-pages-${{ github.run_attempt }}
 
@@ -774,13 +774,13 @@ jobs:
       - name: Retry Deploy to GitHub Pages
         id: deployment_retry
         if: steps.deployment.outcome != 'success'
-        uses: actions/deploy-pages@v5
+        uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # v5
         with:
           artifact_name: github-pages-${{ github.run_attempt }}
 
       - name: Comment PR with preview & APK links
         if: needs.prepare.outputs.pr != ''
-        uses: actions/github-script@v9
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9
         with:
           script: |
             const prNumber = Number('${{ needs.prepare.outputs.pr }}');
@@ -853,7 +853,7 @@ jobs:
       pull-requests: write
     steps:
       - name: Checkout PR manifest scripts
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           ref: ${{ needs.prepare.outputs.checkout_ref }}
           sparse-checkout: |
@@ -862,7 +862,7 @@ jobs:
 
       - name: Resolve build artifact name
         id: build_artifact
-        uses: actions/github-script@v9
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9
         env:
           CURRENT_RUN_ATTEMPT: ${{ github.run_attempt }}
         with:
@@ -895,7 +895,7 @@ jobs:
             core.setFailed(`Unable to find any non-expired build-artifacts-* artifact for workflow run ${context.runId}.`);
 
       - name: Download build artifacts
-        uses: actions/download-artifact@v8
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
           name: ${{ steps.build_artifact.outputs.name }}
           path: staging
@@ -988,14 +988,14 @@ jobs:
           ls -lah "${LIST_PATH}" | tee -a deployment-directory-listing.txt
 
       - name: Upload Pages artifact
-        uses: actions/upload-pages-artifact@v5
+        uses: actions/upload-pages-artifact@fc324d3547104276b827a68afc52ff2a11cc49c9 # v5
         with:
           path: pages
           name: github-pages-${{ github.run_attempt }}
           include-hidden-files: true
 
       - name: Wait for Pages artifact index visibility
-        uses: actions/github-script@v9
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9
         env:
           ARTIFACT_NAME: github-pages-${{ github.run_attempt }}
         with:
@@ -1028,7 +1028,7 @@ jobs:
       - name: Deploy to GitHub Pages
         id: deployment
         continue-on-error: true
-        uses: actions/deploy-pages@v5
+        uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # v5
         with:
           artifact_name: github-pages-${{ github.run_attempt }}
 
@@ -1039,13 +1039,13 @@ jobs:
       - name: Retry Deploy to GitHub Pages
         id: deployment_retry
         if: steps.deployment.outcome != 'success'
-        uses: actions/deploy-pages@v5
+        uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # v5
         with:
           artifact_name: github-pages-${{ github.run_attempt }}
 
       - name: Comment PR with preview & APK links
         if: needs.prepare.outputs.pr != ''
-        uses: actions/github-script@v9
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9
         with:
           script: |
             const prNumber = Number('${{ needs.prepare.outputs.pr }}');
