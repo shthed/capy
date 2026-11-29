@@ -136,10 +136,10 @@ Pointer events pass through empty overlay containers (`pointer-events-none`) dir
 
 - **`z-0` (`PuzzleCanvas`)**: Full-bleed interactive pan/zoom 2D canvas.
 - **`z-20` (`FloatingActions`, `PaletteDock`)**: Bottom-right tool stack and bottom horizontal swatch dock.
-- **`z-30` (`GameTopBar`, `ReplayControls`, `RegionSelectionBar`)**: Top safe-area status bar, floating bottom YouTube-style replay scrubber HUD, and Infinite Zoom region selection bar.
+- **`z-30` (`GameTopBar`, `ReplayControls`, `RegionSelectionBar`)**: Top safe-area status bar, floating bottom YouTube-style replay scrubber HUD, and minimized bottom Infinite Zoom region selection bar (hides `PaletteDock` and `FloatingActions` while selecting regions, with a 1-tap `Guide` drawer toggle for optional detail prompts).
 - **`z-[38]` (`TargetSpotlightOverlay`)**: Non-blocking spotlight highlight ring(s) and curved pointer arrow behind tutorial/offer cards.
 - **`z-[39]` (`FeatureOfferBanner`)**: Contextual non-blocking quick-tip banner.
-- **`z-40` (`LoadingOverlay`, `OnboardingTutorial`, `InfiniteZoomToolbarButton` popover)**: Bottom generation HUD, top-anchored 12-step tutorial card, and horizontal-left Infinite Zoom action popover.
+- **`z-40` (`LoadingOverlay`, `OnboardingTutorial`, `InfiniteZoomToolbarButton` popover)**: Bottom generation HUD, top-anchored 12-step tutorial card, and top-anchored Infinite Zoom action popover.
 - **`z-50` (`SettingsModal`, `ColorPickerPopover`)**: Modal configuration sheet and nested custom color popover.
 - **`z-[55]` (`undo-subdivision-toast`) & `z-[56]` (`infinite-zoom-error-toast`)**: 1-tap `Undo Split` / `Undo Extend` revert toast and dismissible Infinite Zoom error toast.
 - **`z-[58]` (`GuidedGeminiHandoffModal` & modal-docked `TargetSpotlightOverlay`)**: Free Guided Gemini App Handoff sheet and modal-aware spotlight rings.

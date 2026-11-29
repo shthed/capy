@@ -4,6 +4,8 @@ import {
   AlertTriangle,
   ArrowLeftRight,
   Check,
+  ChevronDown,
+  ChevronUp,
   Cpu,
   Expand,
   ExternalLink,
@@ -688,7 +690,6 @@ export const InfiniteZoomToolbarButton: React.FC<InfiniteZoomToolbarButtonProps>
 export interface RegionSelectionBarProps {
   isOpen: boolean;
   raiseDock: boolean;
-  isCompleted: boolean;
   metrics: SelectionMetrics;
   pendingSwitchRegionId: number | null;
   notice: string | null;
@@ -707,7 +708,6 @@ export const RegionSelectionBar: React.FC<RegionSelectionBarProps> = React.memo(
   ({
     isOpen,
     raiseDock,
-    isCompleted,
     metrics,
     pendingSwitchRegionId,
     notice,
@@ -723,6 +723,14 @@ export const RegionSelectionBar: React.FC<RegionSelectionBarProps> = React.memo(
   }) => {
     const barRef = useRef<HTMLDivElement | null>(null);
     const [maxHeightPx, setMaxHeightPx] = useState<number | undefined>(undefined);
+    const [isPromptExpanded, setIsPromptExpanded] = useState(false);
+    const [prevIsOpen, setPrevIsOpen] = useState(isOpen);
+    if (isOpen !== prevIsOpen) {
+      setPrevIsOpen(isOpen);
+      if (isOpen) {
+        setIsPromptExpanded(false);
+      }
+    }
 
     useEffect(() => {
       if (!isOpen) return;
@@ -766,19 +774,14 @@ export const RegionSelectionBar: React.FC<RegionSelectionBarProps> = React.memo(
       return () => {
         window.removeEventListener('resize', updateMaxHeight);
       };
-    }, [isOpen, raiseDock, isCompleted, metrics.paintedCount, pendingSwitchRegionId, notice]);
+    }, [isOpen, raiseDock, isPromptExpanded, metrics.paintedCount, pendingSwitchRegionId, notice]);
 
     if (!isOpen) return null;
 
     const hasSelection = metrics.regionCount > 0;
     const isInPlace = metrics.mode === 'in-place';
-    const bottomExpr = isCompleted
-      ? raiseDock
-        ? '2.5rem'
-        : '1rem'
-      : raiseDock
-        ? 'var(--capy-replay-bottom-raised, 6.25rem)'
-        : 'var(--capy-replay-bottom, 4.625rem)';
+    const hasPrompt = prompt.trim().length > 0;
+    const bottomExpr = raiseDock ? '1.5rem' : '0.75rem';
 
     return (
       <div
@@ -786,7 +789,7 @@ export const RegionSelectionBar: React.FC<RegionSelectionBarProps> = React.memo(
         data-testid="region-selection-bar"
         role="region"
         aria-label="Region Selection Controls"
-        className="fixed left-1/2 -translate-x-1/2 z-30 w-[min(32rem,calc(100vw-1rem))] overflow-y-auto overscroll-contain rounded-2xl bg-slate-900/95 border border-sky-400/50 shadow-2xl backdrop-blur-xl px-3 py-2.5 text-slate-100 space-y-2"
+        className="fixed left-1/2 -translate-x-1/2 z-30 w-[min(32rem,calc(100vw-1rem))] overflow-y-auto overscroll-contain rounded-2xl bg-slate-900/95 border border-sky-400/50 shadow-2xl backdrop-blur-xl px-2.5 py-2 text-slate-100 space-y-1.5"
         style={{
           bottom: `calc(${bottomExpr} + var(--sab, 0px))`,
           ...(maxHeightPx !== undefined ? { maxHeight: `${maxHeightPx}px` } : {}),
@@ -794,38 +797,38 @@ export const RegionSelectionBar: React.FC<RegionSelectionBarProps> = React.memo(
       >
         <div className="flex flex-wrap items-center justify-between gap-1.5">
           <div className="flex items-center gap-1.5 min-w-0">
-            <Layers size={14} className="text-sky-400 flex-shrink-0" />
+            <Layers size={13} className="text-sky-400 flex-shrink-0" />
             <span className="text-xs font-extrabold text-slate-100 truncate">
               {hasSelection
                 ? `${metrics.regionCount} ${metrics.regionCount === 1 ? 'region' : 'regions'} selected`
                 : 'Tap or drag connected regions'}
             </span>
+            {metrics.paintedCount > 0 && !isPromptExpanded && (
+              <span
+                data-testid="region-selection-colored-badge"
+                title={`Includes ${metrics.paintedCount} colored ${metrics.paintedCount === 1 ? 'region' : 'regions'} — subdividing replaces them with fresh detail.`}
+                className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full bg-amber-500/15 border border-amber-400/40 text-[10px] font-bold text-amber-200 flex-shrink-0"
+              >
+                <AlertTriangle size={10} className="text-amber-300 flex-shrink-0" />
+                <span>{metrics.paintedCount} colored</span>
+              </span>
+            )}
           </div>
 
           {hasSelection && (
             <span
               data-testid="region-selection-mode-badge"
+              title={isInPlace ? 'In-Place Detail' : 'Nested Detail Layer'}
               className={`px-2 py-0.5 rounded-full text-[10px] font-extrabold uppercase tracking-wider border flex-shrink-0 ${
                 isInPlace
                   ? 'bg-emerald-500/20 text-emerald-300 border-emerald-400/50'
                   : 'bg-sky-500/20 text-sky-200 border-sky-400/50'
               }`}
             >
-              {isInPlace ? 'In-Place Detail' : 'Nested Detail Layer'}
+              {isInPlace ? 'In-Place' : 'Nested'}
             </span>
           )}
         </div>
-
-        {metrics.paintedCount > 0 && (
-          <div className="flex items-center gap-1.5 px-2 py-1 rounded-lg bg-amber-500/15 border border-amber-400/40 text-[11px] text-amber-200">
-            <AlertTriangle size={12} className="flex-shrink-0 text-amber-300" />
-            <span className="leading-snug">
-              Includes {metrics.paintedCount} colored{' '}
-              {metrics.paintedCount === 1 ? 'region' : 'regions'} — subdividing replaces them with
-              fresh detail.
-            </span>
-          </div>
-        )}
 
         {(pendingSwitchRegionId !== null || notice) && (
           <div className="flex flex-wrap items-center justify-between gap-2 px-2 py-1 rounded-lg bg-slate-800/90 border border-slate-700 text-[11px] text-slate-200">
@@ -848,56 +851,93 @@ export const RegionSelectionBar: React.FC<RegionSelectionBarProps> = React.memo(
           </div>
         )}
 
-        <div className="space-y-1.5">
-          <input
-            type="text"
-            maxLength={MAX_USER_PROMPT_LENGTH}
-            data-testid="infinite-zoom-in-prompt-input"
-            aria-label="Guide prompt for region detail"
-            value={prompt}
-            disabled={isBusy}
-            onChange={(e) => onPromptChange(e.target.value)}
-            placeholder="Optional detail guide (e.g. Tiny flowers, pebbles...)"
-            className="w-full px-2.5 py-1.5 rounded-lg bg-slate-950/90 border border-slate-700 text-xs text-slate-100 placeholder-slate-500 focus:outline-none focus:border-sky-400"
-          />
-          <PromptChipsRow
-            chips={ZOOM_IN_CHIPS}
-            activePrompt={prompt}
-            disabled={isBusy}
-            onSelect={onPromptChange}
-          />
-        </div>
+        {isPromptExpanded && (
+          <div className="space-y-1.5 pt-0.5" data-testid="region-selection-prompt-drawer">
+            {metrics.paintedCount > 0 && (
+              <div className="flex items-center gap-1.5 px-2 py-1 rounded-lg bg-amber-500/15 border border-amber-400/40 text-[11px] text-amber-200">
+                <AlertTriangle size={12} className="flex-shrink-0 text-amber-300" />
+                <span className="leading-snug">
+                  Includes {metrics.paintedCount} colored{' '}
+                  {metrics.paintedCount === 1 ? 'region' : 'regions'} — subdividing replaces them
+                  with fresh detail.
+                </span>
+              </div>
+            )}
+            <input
+              type="text"
+              maxLength={MAX_USER_PROMPT_LENGTH}
+              data-testid="infinite-zoom-in-prompt-input"
+              aria-label="Guide prompt for region detail"
+              value={prompt}
+              disabled={isBusy}
+              onChange={(e) => onPromptChange(e.target.value)}
+              placeholder="Optional detail guide (e.g. Tiny flowers, pebbles...)"
+              className="w-full px-2.5 py-1.5 rounded-lg bg-slate-950/90 border border-slate-700 text-xs text-slate-100 placeholder-slate-500 focus:outline-none focus:border-sky-400"
+            />
+            <PromptChipsRow
+              chips={ZOOM_IN_CHIPS}
+              activePrompt={prompt}
+              disabled={isBusy}
+              onSelect={onPromptChange}
+            />
+          </div>
+        )}
 
-        <div className="flex flex-wrap items-center justify-end gap-1.5">
+        <div className="flex flex-wrap items-center justify-between gap-1.5">
           <button
             type="button"
-            data-testid="region-selection-cancel-btn"
+            data-testid="region-selection-prompt-toggle"
+            aria-expanded={isPromptExpanded}
+            aria-label={isPromptExpanded ? 'Hide detail guide' : 'Add detail guide'}
             disabled={isBusy}
-            onClick={onCancel}
-            className="inline-flex items-center justify-center min-h-[44px] min-w-[44px] px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-200 text-xs font-bold transition-colors cursor-pointer disabled:opacity-50"
+            onClick={() => setIsPromptExpanded((prev) => !prev)}
+            className={`inline-flex items-center justify-center gap-1 min-h-[44px] min-w-[44px] px-2.5 py-1.5 rounded-lg border text-xs font-bold transition-colors cursor-pointer disabled:opacity-50 ${
+              isPromptExpanded || hasPrompt
+                ? 'bg-sky-500/20 hover:bg-sky-500/30 border-sky-400/50 text-sky-200'
+                : 'bg-slate-800 hover:bg-slate-700 border-slate-700 text-slate-200'
+            }`}
           >
-            Cancel
+            {isPromptExpanded ? <ChevronDown size={13} /> : <ChevronUp size={13} />}
+            <span>Guide</span>
+            {hasPrompt && !isPromptExpanded && (
+              <span
+                aria-hidden="true"
+                className="w-1.5 h-1.5 rounded-full bg-sky-300 flex-shrink-0"
+              />
+            )}
           </button>
-          <button
-            type="button"
-            data-testid="region-selection-clear-btn"
-            disabled={!hasSelection || isBusy}
-            onClick={onClear}
-            className="inline-flex items-center justify-center gap-1 min-h-[44px] min-w-[44px] px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 disabled:opacity-45 disabled:cursor-not-allowed border border-slate-700 text-slate-200 text-xs font-bold transition-colors cursor-pointer"
-          >
-            <Trash2 size={12} />
-            <span>Clear</span>
-          </button>
-          <button
-            type="button"
-            data-testid="region-selection-confirm-btn"
-            disabled={!hasSelection || isBusy || isDisabled}
-            onClick={onConfirm}
-            className="inline-flex items-center justify-center gap-1.5 min-h-[44px] min-w-[44px] px-3 py-1.5 rounded-lg bg-sky-400 hover:bg-sky-300 disabled:bg-slate-800 disabled:text-slate-500 disabled:cursor-not-allowed text-slate-950 text-xs font-extrabold transition-colors cursor-pointer"
-          >
-            <Sparkles size={13} />
-            <span>Subdivide</span>
-          </button>
+
+          <div className="flex flex-wrap items-center justify-end gap-1.5">
+            <button
+              type="button"
+              data-testid="region-selection-cancel-btn"
+              disabled={isBusy}
+              onClick={onCancel}
+              className="inline-flex items-center justify-center min-h-[44px] min-w-[44px] px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-200 text-xs font-bold transition-colors cursor-pointer disabled:opacity-50"
+            >
+              Cancel
+            </button>
+            <button
+              type="button"
+              data-testid="region-selection-clear-btn"
+              disabled={!hasSelection || isBusy}
+              onClick={onClear}
+              className="inline-flex items-center justify-center gap-1 min-h-[44px] min-w-[44px] px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 disabled:opacity-45 disabled:cursor-not-allowed border border-slate-700 text-slate-200 text-xs font-bold transition-colors cursor-pointer"
+            >
+              <Trash2 size={12} />
+              <span>Clear</span>
+            </button>
+            <button
+              type="button"
+              data-testid="region-selection-confirm-btn"
+              disabled={!hasSelection || isBusy || isDisabled}
+              onClick={onConfirm}
+              className="inline-flex items-center justify-center gap-1 min-h-[44px] min-w-[44px] px-3 py-1.5 rounded-lg bg-sky-400 hover:bg-sky-300 disabled:bg-slate-800 disabled:text-slate-500 disabled:cursor-not-allowed text-slate-950 text-xs font-extrabold transition-colors cursor-pointer"
+            >
+              <Sparkles size={13} />
+              <span>Subdivide</span>
+            </button>
+          </div>
         </div>
       </div>
     );

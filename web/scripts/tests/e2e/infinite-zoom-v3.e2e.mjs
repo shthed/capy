@@ -1741,7 +1741,12 @@ async function startZoomInSubdivide(
     assert.equal(ok, true, `Expected selection bar to include "${expectedLabel}"`);
   }
   if (prompt) {
-    await page.getByTestId('infinite-zoom-in-prompt-input').fill(prompt);
+    const promptInput = page.getByTestId('infinite-zoom-in-prompt-input');
+    if (!(await promptInput.isVisible())) {
+      await page.getByTestId('region-selection-prompt-toggle').click();
+      await promptInput.waitFor({ state: 'visible', timeout: 3000 });
+    }
+    await promptInput.fill(prompt);
   }
   const confirmBtn = page.getByTestId('region-selection-confirm-btn');
   await confirmBtn.waitFor({ state: 'visible', timeout: 3000 });

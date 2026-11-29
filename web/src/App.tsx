@@ -1150,7 +1150,7 @@ export const App: React.FC = () => {
       />
 
       {/* Floating Action Controls (Undo, Redo, Replay, Zoom, Paint Mode) */}
-      {viewProps.showActiveHud && (
+      {viewProps.showActiveHud && !isRegionSelectionMode && (
         <FloatingActions
           isPaintMode={settings.isPaintMode}
           showZoomButtons={settings.showZoomButtons}
@@ -1178,7 +1178,6 @@ export const App: React.FC = () => {
         <RegionSelectionBar
           isOpen={isRegionSelectionMode}
           raiseDock={settings.raisePaletteDock}
-          isCompleted={isCompleted}
           metrics={selectionMetrics}
           pendingSwitchRegionId={pendingSwitchRegionId}
           notice={selectionNotice}
@@ -1219,7 +1218,7 @@ export const App: React.FC = () => {
       )}
 
       {/* Palette Dock floating above canvas */}
-      {viewProps.showPaletteDock && puzzle && (
+      {viewProps.showPaletteDock && puzzle && !isRegionSelectionMode && (
         <PaletteDock
           palette={puzzle.palette}
           regions={allPuzzleRegions}

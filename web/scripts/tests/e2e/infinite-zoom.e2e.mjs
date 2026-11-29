@@ -1396,17 +1396,33 @@ async function runStage1(ctx) {
         '360x780 toolbar-infinite-zoom-out-confirm-btn'
       );
 
-      // Enter RegionSelectionBar and verify containment + >= 44px touch targets
+      // Enter RegionSelectionBar and verify minimized footprint, hidden PaletteDock, & >= 44px touch targets
       await page.getByTestId('toolbar-infinite-zoom-in-btn').click();
       const selBar = page.getByTestId('region-selection-bar');
       await selBar.waitFor({ state: 'visible', timeout: 3000 });
+      assert.equal(
+        await page.locator('[data-testid="palette-dock"]').count(),
+        0,
+        '360x780: PaletteDock should hide during region selection to maximize puzzle visibility'
+      );
       const selBarBox = await assertInsideViewport(page, selBar, '360x780 LargeText RegionSelectionBar');
       await assertNoHorizontalOverflow(page, selBar, '360x780 LargeText RegionSelectionBar');
+      assert.ok(
+        selBarBox.height <= 165,
+        `360x780 LargeText minimized RegionSelectionBar should stay compact (<= 165px), got ${selBarBox.height.toFixed(1)}px`
+      );
+      assert.equal(
+        await page.getByTestId('infinite-zoom-in-prompt-input').count(),
+        0,
+        '360x780: detail guide prompt input should stay collapsed by default while selecting regions'
+      );
       const headerBox = await getStableBoundingBox(page.locator('header'));
       assert.ok(
         selBarBox.y >= headerBox.y + headerBox.height - 1,
         '360x780 RegionSelectionBar must not collide with GameTopBar header'
       );
+      const promptToggle = page.getByTestId('region-selection-prompt-toggle');
+      await assertMinTouchTarget(promptToggle, '360x780 region-selection-prompt-toggle');
       await assertMinTouchTarget(
         page.getByTestId('region-selection-cancel-btn'),
         '360x780 region-selection-cancel-btn'
@@ -1419,6 +1435,13 @@ async function runStage1(ctx) {
         page.getByTestId('region-selection-confirm-btn'),
         '360x780 region-selection-confirm-btn'
       );
+      // Verify 1-tap Guide drawer expands & collapses cleanly inside viewport
+      await promptToggle.click();
+      await page.getByTestId('infinite-zoom-in-prompt-input').waitFor({ state: 'visible', timeout: 3000 });
+      await assertInsideViewport(page, selBar, '360x780 LargeText Expanded RegionSelectionBar');
+      await assertNoHorizontalOverflow(page, selBar, '360x780 LargeText Expanded RegionSelectionBar');
+      await promptToggle.click();
+      await page.getByTestId('infinite-zoom-in-prompt-input').waitFor({ state: 'hidden', timeout: 3000 });
 
       // Select a region and open GuidedGeminiHandoffModal to verify mobile modal layout
       const sess = await readActiveSession(page);
@@ -1736,10 +1759,11 @@ async function runStage2(ctx) {
       { timeout: 3000 }
     );
 
-    // Enter raw prompt with extra whitespace/control chars to verify sanitization
-    await page
-      .getByTestId('infinite-zoom-in-prompt-input')
-      .fill('  Tiny wildflowers   and moss  ');
+    // Expand optional Guide drawer and enter raw prompt with extra whitespace/control chars to verify sanitization
+    await page.getByTestId('region-selection-prompt-toggle').click();
+    const zoomInPromptInput = page.getByTestId('infinite-zoom-in-prompt-input');
+    await zoomInPromptInput.waitFor({ state: 'visible', timeout: 3000 });
+    await zoomInPromptInput.fill('  Tiny wildflowers   and moss  ');
     await page.getByTestId('region-selection-confirm-btn').click();
 
     const undoToast = page.getByTestId('undo-subdivision-toast');
