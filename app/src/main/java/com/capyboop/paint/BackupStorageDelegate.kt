@@ -1,6 +1,5 @@
 package com.capyboop.paint
 
-import android.annotation.TargetApi
 import android.os.Build
 import android.util.Log
 import java.io.File
@@ -20,7 +19,6 @@ internal class BackupStorageDelegate(
     }
 
     internal object Api26FileMover {
-        @TargetApi(Build.VERSION_CODES.O)
         fun moveReplacing(source: File, target: File): Boolean {
             return try {
                 Files.move(
@@ -76,10 +74,8 @@ internal class BackupStorageDelegate(
         }
 
         private fun replaceFileAtomically(source: File, target: File) {
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                if (Api26FileMover.moveReplacing(source, target)) {
-                    return
-                }
+            if (Api26FileMover.moveReplacing(source, target)) {
+                return
             }
             if (!source.renameTo(target)) {
                 throw IllegalStateException("Failed to rename ${source.name} to ${target.name}")

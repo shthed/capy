@@ -24,6 +24,19 @@ interface GameTopBarProps {
   onOpenReleaseChannel?: () => void;
 }
 
+function buildTopBarShortcutMetadata(isPreviewMode: boolean, isFullscreen: boolean | undefined) {
+  const isAndroid = NativeBridge.isAndroid;
+  const previewLabel = isPreviewMode ? 'Return to Puzzle' : 'Show Original Preview';
+  const fullscreenLabel = isFullscreen ? 'Exit Full Screen' : 'Display Full Screen';
+  return {
+    previewLabel,
+    previewTitle: isAndroid ? previewLabel : `${previewLabel} (P)`,
+    previewKeyShortcut: isAndroid ? undefined : 'P',
+    fullscreenLabel,
+    fullscreenTitle: `${fullscreenLabel} (F)`,
+  };
+}
+
 export const GameTopBar: React.FC<GameTopBarProps> = React.memo(({
   activeTitle,
   progressPercentage,
@@ -45,6 +58,13 @@ export const GameTopBar: React.FC<GameTopBarProps> = React.memo(({
   onOpenReleaseChannel,
 }) => {
   const showFullscreenBtn = Boolean(onToggleFullscreen) && !NativeBridge.isAndroid;
+  const {
+    previewLabel,
+    previewTitle,
+    previewKeyShortcut,
+    fullscreenLabel,
+    fullscreenTitle,
+  } = buildTopBarShortcutMetadata(isPreviewMode, isFullscreen);
 
   return (
     <header
@@ -173,8 +193,9 @@ export const GameTopBar: React.FC<GameTopBarProps> = React.memo(({
           type="button"
           data-testid="topbar-preview-btn"
           onClick={onTogglePreview}
-          title={isPreviewMode ? 'Return to Puzzle' : 'Show Original Preview'}
-          aria-label={isPreviewMode ? 'Return to Puzzle' : 'Show Original Preview'}
+          title={previewTitle}
+          aria-label={previewLabel}
+          aria-keyshortcuts={previewKeyShortcut}
           className={`capy-topbar-icon-btn inline-flex items-center justify-center min-w-[38px] min-h-[38px] sm:min-w-[40px] sm:min-h-[40px] p-2 rounded-full shadow-lg backdrop-blur-md border transition-all active:scale-95 cursor-pointer ${
             isPreviewMode
               ? 'bg-amber-500/20 text-amber-400 border-amber-500/50 ring-1 ring-amber-400'
@@ -194,8 +215,9 @@ export const GameTopBar: React.FC<GameTopBarProps> = React.memo(({
             type="button"
             data-testid="topbar-fullscreen-btn"
             onClick={onToggleFullscreen}
-            title={isFullscreen ? 'Exit Full Screen' : 'Display Full Screen'}
-            aria-label={isFullscreen ? 'Exit Full Screen' : 'Display Full Screen'}
+            title={fullscreenTitle}
+            aria-label={fullscreenLabel}
+            aria-keyshortcuts="F"
             className={`capy-topbar-icon-btn inline-flex items-center justify-center min-w-[38px] min-h-[38px] sm:min-w-[40px] sm:min-h-[40px] p-2 rounded-full shadow-lg backdrop-blur-md border transition-all active:scale-95 cursor-pointer ${
               isFullscreen
                 ? 'bg-amber-500/20 text-amber-400 border-amber-500/50 ring-1 ring-amber-400'

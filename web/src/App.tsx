@@ -25,7 +25,7 @@ import { useUndoRedo } from './hooks/useUndoRedo';
 import { useViewportAndShortcuts } from './hooks/useViewportAndShortcuts';
 import { mergeCustomPalette } from './services/sessionRestorePipeline';
 import { getDisplayNumberMap } from './components/PaletteDock';
-import { PuzzleCanvas } from './components/PuzzleCanvas';
+import { FocusRegionRequest, PuzzleCanvas } from './components/PuzzleCanvas';
 import { GameTopBar } from './components/GameTopBar';
 import { PaletteDock } from './components/PaletteDock';
 import { FloatingActions } from './components/FloatingActions';
@@ -168,6 +168,12 @@ export const App: React.FC = () => {
   const [filledRegionIds, setFilledRegionIds] = useState<Set<number>>(new Set());
   const [paintedRegionColors, setPaintedRegionColors] = useState<Map<number, number>>(new Map());
   const [hintRegionId, setHintRegionId] = useState<number | null>(null);
+  const [focusRegionRequest, setFocusRegionRequest] = useState<FocusRegionRequest | null>(null);
+  const focusRegionSeqRef = useRef<number>(0);
+  const handleFocusUndoRedoRegion = useCallback((regionId: number, kind: 'undo' | 'redo') => {
+    focusRegionSeqRef.current += 1;
+    setFocusRegionRequest({ seq: focusRegionSeqRef.current, regionId, kind });
+  }, []);
   const [isPreviewMode, setIsPreviewMode] = useState<boolean>(false);
   const isPreviewModeRef = useLatest(isPreviewMode);
   const [storageQuotaWarning, setStorageQuotaWarning] = useState<QuotaWarning | null>(null);
@@ -186,6 +192,7 @@ export const App: React.FC = () => {
   const activeBlobUrlRef = useRef<string | null>(null);
   const flushPendingViewportSaveRef = useRef<() => void>(() => {});
   const exitTutorialReplayRef = useRef<() => void>(() => {});
+  const triggerHintShortcutRef = useRef<() => boolean>(() => false);
 
   useEffect(() => {
     StorageService.requestPersistentStorageOnce();
@@ -470,11 +477,38 @@ export const App: React.FC = () => {
     setSnapshots,
     markTutorialActionTried,
     triggerFeatureOffer,
+    onFocusRegion: handleFocusUndoRedoRegion,
   });
 
   const handleLongPressUndo = useCallback(() => {
     handleOpenTimelineReplay(undoStackRef.current);
   }, [handleOpenTimelineReplay, undoStackRef]);
+
+  const handleTopBarTogglePreview = useCallback(() => {
+    dismissPostLoadReplayIfAwaiting();
+    markTutorialActionTried('peek_fullscreen');
+    const nextPreview = !isPreviewModeRef.current;
+    isPreviewModeRef.current = nextPreview;
+    if (
+      nextPreview &&
+      showTutorialRef.current &&
+      TUTORIAL_STEPS[tutorialStepRef.current]?.key === 'peek_fullscreen'
+    ) {
+      tutorialTriggeredPreviewRef.current = true;
+    } else if (!nextPreview) {
+      tutorialTriggeredPreviewRef.current = false;
+    }
+    setIsPreviewMode(nextPreview);
+  }, [
+    dismissPostLoadReplayIfAwaiting,
+    isPreviewModeRef,
+    markTutorialActionTried,
+    showTutorialRef,
+    tutorialStepRef,
+    tutorialTriggeredPreviewRef,
+  ]);
+
+  const handleViewportHintShortcut = useCallback(() => triggerHintShortcutRef.current(), []);
 
   // 5. Viewport, Fullscreen & Keyboard Shortcuts Controller
   const {
@@ -519,6 +553,8 @@ export const App: React.FC = () => {
     handleRedo,
     dismissPostLoadReplayIfAwaiting,
     markTutorialActionTried,
+    onTriggerHintShortcut: handleViewportHintShortcut,
+    onTogglePreviewShortcut: handleTopBarTogglePreview,
   });
 
   // 6. Paint, Custom Palette, Hints & Session Stats Controller
@@ -563,6 +599,23 @@ export const App: React.FC = () => {
     markTutorialActionTried,
   });
 
+  const handleHintShortcut = useCallback((): boolean => {
+    const cur = liveCoopRef.current;
+    const curPuzzle = cur.puzzle;
+    if (!curPuzzle || cur.filledRegionIds.size >= curPuzzle.regions.length) {
+      return false;
+    }
+    const didTrigger = triggerHint();
+    if (didTrigger && isReplayingRef.current) {
+      exitReplay();
+    }
+    return didTrigger;
+  }, [exitReplay, isReplayingRef, triggerHint]);
+
+  useIsomorphicLayoutEffect(() => {
+    triggerHintShortcutRef.current = handleHintShortcut;
+  }, [handleHintShortcut]);
+
   // 7. Snapshot Library, Sample Loader, Detail Tile & Export/Import Controller
   const {
     fileInputRef,
@@ -582,6 +635,7 @@ export const App: React.FC = () => {
     handleAfterStorageClear,
     handleRestoreStarterSample,
     handleResetProgress,
+    handleExportArtwork,
     handleExportPrintableSvg,
     handleExportSnapshotSvg,
     handleExportSnapshot,
@@ -727,30 +781,6 @@ export const App: React.FC = () => {
   });
 
   // Memoized UI Composition Callbacks
-  const handleTopBarTogglePreview = useCallback(() => {
-    dismissPostLoadReplayIfAwaiting();
-    markTutorialActionTried('peek_fullscreen');
-    const nextPreview = !isPreviewModeRef.current;
-    isPreviewModeRef.current = nextPreview;
-    if (
-      nextPreview &&
-      showTutorialRef.current &&
-      TUTORIAL_STEPS[tutorialStepRef.current]?.key === 'peek_fullscreen'
-    ) {
-      tutorialTriggeredPreviewRef.current = true;
-    } else if (!nextPreview) {
-      tutorialTriggeredPreviewRef.current = false;
-    }
-    setIsPreviewMode(nextPreview);
-  }, [
-    dismissPostLoadReplayIfAwaiting,
-    isPreviewModeRef,
-    markTutorialActionTried,
-    showTutorialRef,
-    tutorialStepRef,
-    tutorialTriggeredPreviewRef,
-  ]);
-
   const handleOpenSettings = useCallback(() => {
     setSettingsInitialTab(undefined);
     setShowSettings(true);
@@ -768,6 +798,11 @@ export const App: React.FC = () => {
     setSettingsInitialTab(4);
     setShowSettings(true);
   }, [markTutorialActionTried, triggerFeatureOffer]);
+
+  const handleExportArtworkWithTracking = useCallback(() => {
+    markTutorialActionTried('saves_export');
+    return handleExportArtwork();
+  }, [handleExportArtwork, markTutorialActionTried]);
 
   const handleBackToParentPuzzle = useCallback(() => {
     if (!parentSave) return;
@@ -971,6 +1006,7 @@ export const App: React.FC = () => {
         filledRegionIds={displayedFilledRegionIds}
         paintedRegionColors={paintedRegionColors}
         hintRegionId={viewProps.canvasHintRegionId}
+        focusRegionRequest={focusRegionRequest}
         isPreviewMode={isPreviewMode}
         isFreeColorMode={isFreeColorMode}
         difficulty={settings.difficulty}
@@ -1189,6 +1225,8 @@ export const App: React.FC = () => {
             onShareProgressLink: handleShareProgressLink,
             onCopyCoopInviteLink: handleCopyCoopInviteLink,
             onExportPrintableSvg: puzzle ? handleExportPrintableSvg : undefined,
+            onExportArtwork:
+              puzzle && sourceImage ? handleExportArtworkWithTracking : undefined,
             onSyncCloudProgress: handleSyncCloudProgress,
           }}
         />

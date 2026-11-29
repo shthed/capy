@@ -41,6 +41,8 @@ export async function runTutorialSnapshotHooksTests(vite) {
   const storageMod = await vite.ssrLoadModule('/src/services/StorageService.ts');
   const telemetryMod = await vite.ssrLoadModule('/src/services/telemetry.ts');
   const nativeBridgeMod = await vite.ssrLoadModule('/src/services/NativeBridge.ts');
+  const cloudSectionMod = await vite.ssrLoadModule('/src/components/settings/CloudAccountSection.tsx');
+  const gameTopBarMod = await vite.ssrLoadModule('/src/components/GameTopBar.tsx');
 
   // 1. artworkExporter.ts pure helpers & hardening
   assert.equal(exporter.buildArtworkPngFileName('Cozy Capybara! #1'), 'cozy-capybara-1.png');
@@ -70,6 +72,7 @@ export async function runTutorialSnapshotHooksTests(vite) {
   });
 
   const puzzle = createSamplePuzzle();
+  puzzle.regionMap.set([10, 10, 11, 11, 12, 12]);
   // SSR safety when document is undefined
   assert.equal(exporter.generatePreviewDataUrl(puzzle, {}, new Set()), '');
   assert.doesNotThrow(() =>
@@ -82,6 +85,336 @@ export async function runTutorialSnapshotHooksTests(vite) {
       hapticsEnabled: false,
     })
   );
+
+  function createMockCanvasDocument(blobToEmit) {
+    const createdCanvases = [];
+    const doc = {
+      createElement: (tag) => {
+        assert.equal(tag, 'canvas', `Expected canvas element creation, got ${tag}`);
+        const drawCalls = [];
+        const putImageDataCalls = [];
+        const toBlobMimeTypes = [];
+        const ctx = {
+          globalCompositeOperation: 'source-over',
+          createImageData: (w, h) => ({ data: new Uint8ClampedArray(w * h * 4) }),
+          putImageData: (imgData, x, y) => {
+            putImageDataCalls.push({ data: new Uint8ClampedArray(imgData.data), x, y });
+          },
+          drawImage: (...args) => {
+            drawCalls.push({
+              arg0: args[0],
+              args,
+              compositeOp: ctx.globalCompositeOperation,
+            });
+          },
+        };
+        const canvas = {
+          width: 0,
+          height: 0,
+          getContext: (kind) => (kind === '2d' ? ctx : null),
+          toBlob: (cb, mimeType) => {
+            toBlobMimeTypes.push(mimeType);
+            cb(blobToEmit);
+          },
+        };
+        createdCanvases.push({
+          canvas,
+          ctx,
+          drawCalls,
+          putImageDataCalls,
+          toBlobMimeTypes,
+        });
+        return canvas;
+      },
+    };
+    return { doc, createdCanvases };
+  }
+
+  // Happy-path 100%-completed puzzle: skips mask canvas, passes PNG filename/MIME/Blob & fires haptic
+  {
+    const prevDoc = globalThis.document;
+    const origShare = nativeBridgeMod.NativeBridge.exportOrShareFile;
+    const origHaptic = nativeBridgeMod.NativeBridge.haptic;
+    const shareCalls = [];
+    const hapticCalls = [];
+    const fakePngBlob = new Blob([new Uint8Array([0x89, 0x50, 0x4e, 0x47])], { type: 'image/png' });
+    const fakeSourceImage = { id: 'source-img-complete' };
+    try {
+      const { doc, createdCanvases } = createMockCanvasDocument(fakePngBlob);
+      globalThis.document = doc;
+      nativeBridgeMod.NativeBridge.exportOrShareFile = async (opts) => {
+        shareCalls.push(opts);
+      };
+      nativeBridgeMod.NativeBridge.haptic = (type, enabled) => {
+        hapticCalls.push({ type, enabled });
+      };
+
+      exporter.exportColoredArtworkPng({
+        puzzle,
+        sourceImage: fakeSourceImage,
+        filledRegionIds: new Set([10, 11, 12]),
+        paintedRegionColors: new Map(),
+        title: 'Cozy Capybara! #1',
+        hapticsEnabled: true,
+      });
+
+      assert.equal(createdCanvases.length, 1, '100%-completed puzzle must skip mask canvas creation');
+      assert.equal(createdCanvases[0].canvas.width, puzzle.width);
+      assert.equal(createdCanvases[0].canvas.height, puzzle.height);
+      assert.equal(createdCanvases[0].drawCalls.length, 1);
+      assert.equal(createdCanvases[0].drawCalls[0].arg0, fakeSourceImage);
+      assert.deepEqual(createdCanvases[0].toBlobMimeTypes, ['image/png']);
+      assert.equal(shareCalls.length, 1);
+      assert.equal(shareCalls[0].title, 'Cozy Capybara! #1');
+      assert.equal(shareCalls[0].fileName, 'cozy-capybara-1.png');
+      assert.equal(shareCalls[0].mimeType, 'image/png');
+      assert.equal(shareCalls[0].data, fakePngBlob);
+      assert.deepEqual(hapticCalls, [{ type: 'tick', enabled: true }]);
+    } finally {
+      globalThis.document = prevDoc;
+      nativeBridgeMod.NativeBridge.exportOrShareFile = origShare;
+      nativeBridgeMod.NativeBridge.haptic = origHaptic;
+    }
+  }
+
+  // Partial-fill Color-by-Number: overlays translucent light-slate mask over unfilled pixels only
+  {
+    const prevDoc = globalThis.document;
+    const origShare = nativeBridgeMod.NativeBridge.exportOrShareFile;
+    const origHaptic = nativeBridgeMod.NativeBridge.haptic;
+    const fakePngBlob = new Blob([new Uint8Array([0x89, 0x50, 0x4e, 0x47])], { type: 'image/png' });
+    const fakeSourceImage = { id: 'source-img-partial' };
+    try {
+      const { doc, createdCanvases } = createMockCanvasDocument(fakePngBlob);
+      globalThis.document = doc;
+      nativeBridgeMod.NativeBridge.exportOrShareFile = async () => {};
+      nativeBridgeMod.NativeBridge.haptic = () => {};
+
+      exporter.exportColoredArtworkPng({
+        puzzle,
+        sourceImage: fakeSourceImage,
+        filledRegionIds: new Set([10]),
+        paintedRegionColors: new Map(),
+        title: 'Partial Capy',
+        hapticsEnabled: false,
+      });
+
+      assert.equal(createdCanvases.length, 2, 'Partial-fill puzzle must allocate a mask canvas');
+      const [mainRecord, maskRecord] = createdCanvases;
+      assert.equal(maskRecord.putImageDataCalls.length, 1);
+      const maskData = maskRecord.putImageDataCalls[0].data;
+      // Pixels 0 & 1 belong to filled region 10 -> remain transparent [0, 0, 0, 0]
+      assert.deepEqual(Array.from(maskData.slice(0, 4)), [0, 0, 0, 0]);
+      assert.deepEqual(Array.from(maskData.slice(4, 8)), [0, 0, 0, 0]);
+      // Pixel 2 (unfilled region 11), pixel 4 (unfilled region 12), pixel 6 (region 0) -> light-slate mask
+      assert.deepEqual(Array.from(maskData.slice(8, 12)), [248, 250, 252, 230]);
+      assert.deepEqual(Array.from(maskData.slice(16, 20)), [248, 250, 252, 230]);
+      assert.deepEqual(Array.from(maskData.slice(24, 28)), [248, 250, 252, 230]);
+      // Main canvas draws sourceImage first, then composites maskCanvas on top
+      assert.equal(mainRecord.drawCalls.length, 2);
+      assert.equal(mainRecord.drawCalls[0].arg0, fakeSourceImage);
+      assert.equal(mainRecord.drawCalls[1].arg0, maskRecord.canvas);
+    } finally {
+      globalThis.document = prevDoc;
+      nativeBridgeMod.NativeBridge.exportOrShareFile = origShare;
+      nativeBridgeMod.NativeBridge.haptic = origHaptic;
+    }
+  }
+
+  // Free-color (isFreeColor: true and paintedRegionColors.size > 0) multiply compositing path
+  {
+    const prevDoc = globalThis.document;
+    const origShare = nativeBridgeMod.NativeBridge.exportOrShareFile;
+    const origHaptic = nativeBridgeMod.NativeBridge.haptic;
+    const fakePngBlob = new Blob([new Uint8Array([0x89, 0x50, 0x4e, 0x47])], { type: 'image/png' });
+    const fakeSourceImage = { id: 'source-img-free-color' };
+    try {
+      nativeBridgeMod.NativeBridge.exportOrShareFile = async () => {};
+      nativeBridgeMod.NativeBridge.haptic = () => {};
+
+      // Case A: puzzle.isFreeColor === true
+      const freeColorPuzzle = { ...createSamplePuzzle(), isFreeColor: true };
+      const harnessA = createMockCanvasDocument(fakePngBlob);
+      globalThis.document = harnessA.doc;
+      exporter.exportColoredArtworkPng({
+        puzzle: freeColorPuzzle,
+        sourceImage: fakeSourceImage,
+        filledRegionIds: new Set([10, 12]),
+        paintedRegionColors: new Map(),
+        title: 'Free Color Mode',
+        hapticsEnabled: false,
+      });
+      assert.equal(harnessA.createdCanvases.length, 1, 'Free-color path must not create mask canvas');
+      assert.equal(harnessA.createdCanvases[0].putImageDataCalls.length, 1);
+      const freeDataA = harnessA.createdCanvases[0].putImageDataCalls[0].data;
+      assert.deepEqual(Array.from(freeDataA.slice(0, 4)), [255, 0, 0, 255]);
+      assert.deepEqual(Array.from(freeDataA.slice(8, 12)), [255, 255, 255, 255]);
+      assert.deepEqual(Array.from(freeDataA.slice(16, 20)), [0, 255, 0, 255]);
+      assert.equal(harnessA.createdCanvases[0].drawCalls.length, 1);
+      assert.equal(harnessA.createdCanvases[0].drawCalls[0].arg0, fakeSourceImage);
+      assert.equal(harnessA.createdCanvases[0].drawCalls[0].compositeOp, 'multiply');
+      assert.equal(harnessA.createdCanvases[0].ctx.globalCompositeOperation, 'source-over');
+
+      // Case B: standard puzzle with custom paintedRegionColors override
+      const harnessB = createMockCanvasDocument(fakePngBlob);
+      globalThis.document = harnessB.doc;
+      exporter.exportColoredArtworkPng({
+        puzzle,
+        sourceImage: fakeSourceImage,
+        filledRegionIds: new Set([10]),
+        paintedRegionColors: new Map([[10, 2]]),
+        title: 'Custom Painted Override',
+        hapticsEnabled: false,
+      });
+      assert.equal(harnessB.createdCanvases.length, 1);
+      const freeDataB = harnessB.createdCanvases[0].putImageDataCalls[0].data;
+      assert.deepEqual(Array.from(freeDataB.slice(0, 4)), [0, 255, 0, 255]);
+      assert.equal(harnessB.createdCanvases[0].drawCalls.length, 1);
+      assert.equal(harnessB.createdCanvases[0].drawCalls[0].compositeOp, 'multiply');
+      assert.equal(harnessB.createdCanvases[0].ctx.globalCompositeOperation, 'source-over');
+    } finally {
+      globalThis.document = prevDoc;
+      nativeBridgeMod.NativeBridge.exportOrShareFile = origShare;
+      nativeBridgeMod.NativeBridge.haptic = origHaptic;
+    }
+  }
+
+  // Android native bridge dispatch: real NativeBridge.exportOrShareFile -> window.CapyAndroid.shareFile
+  {
+    const prevDoc = globalThis.document;
+    const prevWin = globalThis.window;
+    const origHaptic = nativeBridgeMod.NativeBridge.haptic;
+    const pngSigBytes = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x01]);
+    const androidPngBlob = new Blob([pngSigBytes], { type: 'image/png' });
+    let resolveAndroidShare;
+    const androidSharePromise = new Promise((resolve) => {
+      resolveAndroidShare = resolve;
+    });
+    let timeoutId;
+    try {
+      const { doc } = createMockCanvasDocument(androidPngBlob);
+      globalThis.document = doc;
+      globalThis.window = {
+        CapyAndroid: {
+          shareFile: (title, fileName, mimeType, base64Data) => {
+            resolveAndroidShare({ title, fileName, mimeType, base64Data });
+          },
+        },
+      };
+      nativeBridgeMod.NativeBridge.haptic = () => {};
+
+      exporter.exportColoredArtworkPng({
+        puzzle,
+        sourceImage: {},
+        filledRegionIds: new Set([10, 11, 12]),
+        paintedRegionColors: new Map(),
+        title: 'Android Capy!',
+        hapticsEnabled: false,
+      });
+
+      const androidCall = await Promise.race([
+        androidSharePromise,
+        new Promise((_, reject) => {
+          timeoutId = setTimeout(
+            () => reject(new Error('Timed out waiting for CapyAndroid.shareFile')),
+            2000
+          );
+        }),
+      ]);
+      assert.equal(androidCall.title, 'Android Capy!');
+      assert.equal(androidCall.fileName, 'android-capy.png');
+      assert.equal(androidCall.mimeType, 'image/png');
+      assert.deepEqual(
+        Array.from(Buffer.from(androidCall.base64Data, 'base64')),
+        Array.from(pngSigBytes),
+        'Android shareFile must receive exact base64-encoded PNG bytes'
+      );
+    } finally {
+      if (timeoutId !== undefined) {
+        clearTimeout(timeoutId);
+      }
+      globalThis.document = prevDoc;
+      if (prevWin === undefined) {
+        delete globalThis.window;
+      } else {
+        globalThis.window = prevWin;
+      }
+      nativeBridgeMod.NativeBridge.haptic = origHaptic;
+    }
+  }
+
+  // CloudAccountSection SSR markup: renders export-artwork-png-btn in both showCloudCoopUi modes when wired, omits when undefined
+  {
+    const { CloudAccountSection } = cloudSectionMod;
+    const cloudHubWithPng = renderToStaticMarkup(
+      React.createElement(CloudAccountSection, {
+        cloudCoop: {
+          showCloudCoopUi: true,
+          onExportPrintableSvg: () => {},
+          onExportArtwork: () => {},
+        },
+      })
+    );
+    assert.ok(cloudHubWithPng.includes('data-testid="cloud-coop-hub"'));
+    assert.ok(cloudHubWithPng.includes('data-testid="export-artwork-png-btn"'));
+    assert.ok(cloudHubWithPng.includes('Save PNG'));
+    assert.ok(cloudHubWithPng.includes('title="Save colored artwork as a PNG image (.png)"'));
+
+    const playStoreBarWithPng = renderToStaticMarkup(
+      React.createElement(CloudAccountSection, {
+        cloudCoop: {
+          showCloudCoopUi: false,
+          onExportPrintableSvg: () => {},
+          onExportArtwork: () => {},
+        },
+      })
+    );
+    assert.ok(playStoreBarWithPng.includes('data-testid="saves-share-print-bar"'));
+    assert.ok(playStoreBarWithPng.includes('data-testid="export-artwork-png-btn"'));
+    assert.ok(playStoreBarWithPng.includes('Save PNG'));
+
+    const cloudHubWithoutPng = renderToStaticMarkup(
+      React.createElement(CloudAccountSection, {
+        cloudCoop: {
+          showCloudCoopUi: true,
+          onExportPrintableSvg: () => {},
+        },
+      })
+    );
+    assert.equal(
+      cloudHubWithoutPng.includes('data-testid="export-artwork-png-btn"'),
+      false,
+      'CloudAccountSection (cloud-coop-hub) must omit export-artwork-png-btn when onExportArtwork is undefined'
+    );
+
+    const playStoreBarWithoutPng = renderToStaticMarkup(
+      React.createElement(CloudAccountSection, {
+        cloudCoop: {
+          showCloudCoopUi: false,
+          onExportPrintableSvg: () => {},
+        },
+      })
+    );
+    assert.equal(
+      playStoreBarWithoutPng.includes('data-testid="export-artwork-png-btn"'),
+      false,
+      'CloudAccountSection (saves-share-print-bar) must omit export-artwork-png-btn when onExportArtwork is undefined'
+    );
+
+    const cloudSectionSrc = fs.readFileSync(
+      path.join(webRoot, 'src/components/settings/CloudAccountSection.tsx'),
+      'utf8'
+    );
+    const pngBtnSectionIdx = cloudSectionSrc.indexOf('data-testid="export-artwork-png-btn"');
+    assert.ok(pngBtnSectionIdx !== -1, 'CloudAccountSection.tsx must define export-artwork-png-btn');
+    const pngBtnSnippet = cloudSectionSrc.slice(pngBtnSectionIdx, pngBtnSectionIdx + 650);
+    assert.ok(
+      /try\s*\{[\s\S]*?await onExportArtwork\(\)[\s\S]*?ok !== false[\s\S]*?Colored artwork \(\.png\) saved![\s\S]*?Unable to save colored artwork \(\.png\)\. Please try again\.[\s\S]*?catch\s*\(\w+\)\s*\{[\s\S]*?reportSwallowed\('CloudAccountSection\.exportArtwork'[\s\S]*?Unable to save colored artwork \(\.png\)\. Please try again\./.test(
+        pngBtnSnippet
+      ),
+      'CloudAccountSection.tsx must guard await onExportArtwork() with try/catch, reportSwallowed telemetry, and error notice fallback on both false return and caught errors'
+    );
+  }
 
   // Share rejection inside canvas.toBlob must be caught and reported via reportSwallowed
   telemetryMod.clearSwallowedErrorLog();
@@ -282,9 +615,325 @@ export async function runTutorialSnapshotHooksTests(vite) {
   // 3. useViewportAndShortcuts.ts pure helpers + SSR smoke test
   assert.equal(viewportMod.isEditableKeyboardTarget({ tagName: 'input' }), true);
   assert.equal(viewportMod.isEditableKeyboardTarget({ tagName: 'TEXTAREA' }), true);
+  assert.equal(viewportMod.isEditableKeyboardTarget({ tagName: 'SELECT' }), true);
   assert.equal(viewportMod.isEditableKeyboardTarget({ tagName: 'DIV', isContentEditable: true }), true);
+  assert.equal(viewportMod.isEditableKeyboardTarget({ tagName: 'DIV', contentEditable: 'true' }), true);
+  assert.equal(
+    viewportMod.isEditableKeyboardTarget({ tagName: 'DIV', contentEditable: 'plaintext-only' }),
+    true
+  );
+  assert.equal(viewportMod.isEditableKeyboardTarget({ tagName: 'DIV', contentEditable: '' }), true);
   assert.equal(viewportMod.isEditableKeyboardTarget({ tagName: 'DIV', isContentEditable: false }), false);
+  assert.equal(viewportMod.isEditableKeyboardTarget({ tagName: 123 }), false);
   assert.equal(viewportMod.isEditableKeyboardTarget(null), false);
+  // Nested elements inside [contenteditable] via closest and parentElement fallback, plus explicit false override
+  assert.equal(
+    viewportMod.isEditableKeyboardTarget({
+      tagName: 'SPAN',
+      closest: (sel) => (sel === '[contenteditable]' ? { tagName: 'DIV', contentEditable: 'true' } : null),
+    }),
+    true
+  );
+  assert.equal(
+    viewportMod.isEditableKeyboardTarget({
+      tagName: 'SPAN',
+      closest: (sel) =>
+        sel === '[contenteditable]'
+          ? { tagName: 'DIV', getAttribute: (name) => (name === 'contenteditable' ? 'false' : null) }
+          : null,
+    }),
+    false
+  );
+  assert.equal(
+    viewportMod.isEditableKeyboardTarget({
+      tagName: 'SPAN',
+      parentElement: {
+        tagName: 'P',
+        parentElement: { tagName: 'DIV', contentEditable: 'true' },
+      },
+    }),
+    true
+  );
+  assert.equal(
+    viewportMod.isEditableKeyboardTarget({
+      tagName: 'SPAN',
+      parentElement: {
+        tagName: 'DIV',
+        contentEditable: 'false',
+        parentElement: { tagName: 'DIV', contentEditable: 'true' },
+      },
+    }),
+    false
+  );
+  assert.equal(
+    viewportMod.isEditableKeyboardTarget({
+      tagName: 'SPAN',
+      contentEditable: 'false',
+      closest: (sel) => (sel === '[contenteditable]' ? { tagName: 'DIV', contentEditable: 'true' } : null),
+      parentElement: { tagName: 'DIV', contentEditable: 'true' },
+    }),
+    false
+  );
+
+  const baseGameplayCtx = {
+    key: 'h',
+    repeat: false,
+    ctrlKey: false,
+    metaKey: false,
+    altKey: false,
+    hasPuzzle: true,
+    isBlockedOverlay: false,
+    isEditableTarget: false,
+    isAndroid: false,
+  };
+  assert.equal(viewportMod.resolveGameplayShortcutAction({ ...baseGameplayCtx, key: 'h' }), 'hint');
+  assert.equal(viewportMod.resolveGameplayShortcutAction({ ...baseGameplayCtx, key: 'H' }), 'hint');
+  assert.equal(viewportMod.resolveGameplayShortcutAction({ ...baseGameplayCtx, key: 'f' }), 'fullscreen');
+  assert.equal(viewportMod.resolveGameplayShortcutAction({ ...baseGameplayCtx, key: 'F' }), 'fullscreen');
+  assert.equal(viewportMod.resolveGameplayShortcutAction({ ...baseGameplayCtx, key: 'f', isAndroid: true }), null);
+  assert.equal(viewportMod.resolveGameplayShortcutAction({ ...baseGameplayCtx, key: 'F', isAndroid: true }), null);
+  assert.equal(viewportMod.resolveGameplayShortcutAction({ ...baseGameplayCtx, key: 'p' }), 'preview');
+  assert.equal(viewportMod.resolveGameplayShortcutAction({ ...baseGameplayCtx, key: 'P' }), 'preview');
+  // Key repeat suppression
+  assert.equal(viewportMod.resolveGameplayShortcutAction({ ...baseGameplayCtx, key: 'h', repeat: true }), null);
+  assert.equal(viewportMod.resolveGameplayShortcutAction({ ...baseGameplayCtx, key: 'f', repeat: true }), null);
+  assert.equal(viewportMod.resolveGameplayShortcutAction({ ...baseGameplayCtx, key: 'p', repeat: true }), null);
+  // Modifier bypass (never hijack Ctrl+F, Cmd+P, Alt+H, Ctrl+H, Meta+F, Alt+P)
+  assert.equal(viewportMod.resolveGameplayShortcutAction({ ...baseGameplayCtx, key: 'f', ctrlKey: true }), null);
+  assert.equal(viewportMod.resolveGameplayShortcutAction({ ...baseGameplayCtx, key: 'p', metaKey: true }), null);
+  assert.equal(viewportMod.resolveGameplayShortcutAction({ ...baseGameplayCtx, key: 'h', altKey: true }), null);
+  assert.equal(viewportMod.resolveGameplayShortcutAction({ ...baseGameplayCtx, key: 'h', ctrlKey: true }), null);
+  assert.equal(viewportMod.resolveGameplayShortcutAction({ ...baseGameplayCtx, key: 'f', metaKey: true }), null);
+  assert.equal(viewportMod.resolveGameplayShortcutAction({ ...baseGameplayCtx, key: 'p', altKey: true }), null);
+  // Overlay, editable target, missing puzzle, unknown key, and non-string key guards
+  assert.equal(viewportMod.resolveGameplayShortcutAction({ ...baseGameplayCtx, isBlockedOverlay: true }), null);
+  assert.equal(viewportMod.resolveGameplayShortcutAction({ ...baseGameplayCtx, isEditableTarget: true }), null);
+  assert.equal(viewportMod.resolveGameplayShortcutAction({ ...baseGameplayCtx, hasPuzzle: false }), null);
+  assert.equal(viewportMod.resolveGameplayShortcutAction({ ...baseGameplayCtx, key: 'q' }), null);
+  assert.equal(viewportMod.resolveGameplayShortcutAction({ ...baseGameplayCtx, key: undefined }), null);
+  assert.equal(viewportMod.resolveGameplayShortcutAction({ ...baseGameplayCtx, key: null }), null);
+  assert.equal(viewportMod.resolveGameplayShortcutAction({ ...baseGameplayCtx, key: 123 }), null);
+
+  // Runtime dispatch wiring via dispatchGameplayShortcutEvent (e.repeat, modifiers, preventDefault semantics)
+  {
+    const baseFlags = { hasPuzzle: true, isBlockedOverlay: false, isEditableTarget: false, isAndroid: false };
+    const makeKeyEvent = (overrides) => {
+      const ev = {
+        key: 'h',
+        repeat: false,
+        ctrlKey: false,
+        metaKey: false,
+        altKey: false,
+        defaultPrevented: false,
+        preventDefault() {
+          ev.defaultPrevented = true;
+        },
+        ...overrides,
+      };
+      return ev;
+    };
+    let hintCalls = 0;
+    let fsCalls = 0;
+    let previewCalls = 0;
+
+    const repeatEv = makeKeyEvent({ key: 'h', repeat: true });
+    assert.equal(
+      viewportMod.dispatchGameplayShortcutEvent(repeatEv, baseFlags, {
+        onTriggerHintShortcut: () => {
+          hintCalls += 1;
+          return true;
+        },
+        onToggleFullscreen: () => {
+          fsCalls += 1;
+        },
+        onTogglePreviewShortcut: () => {
+          previewCalls += 1;
+        },
+      }),
+      false
+    );
+    assert.equal(repeatEv.defaultPrevented, false);
+    assert.equal(hintCalls, 0);
+
+    const ctrlFEv = makeKeyEvent({ key: 'f', ctrlKey: true });
+    assert.equal(
+      viewportMod.dispatchGameplayShortcutEvent(ctrlFEv, baseFlags, {
+        onToggleFullscreen: () => {
+          fsCalls += 1;
+        },
+      }),
+      false
+    );
+    assert.equal(ctrlFEv.defaultPrevented, false);
+    assert.equal(fsCalls, 0);
+
+    // Already-prevented events must return false and invoke zero callbacks across all 6 keys
+    for (const key of ['h', 'H', 'f', 'F', 'p', 'P']) {
+      let preventedCallbacks = 0;
+      let preventDefaultCalls = 0;
+      const preventedEv = makeKeyEvent({
+        key,
+        defaultPrevented: true,
+        preventDefault() {
+          preventDefaultCalls += 1;
+        },
+      });
+      assert.equal(
+        viewportMod.dispatchGameplayShortcutEvent(preventedEv, baseFlags, {
+          onTriggerHintShortcut: () => {
+            preventedCallbacks += 1;
+            return true;
+          },
+          onToggleFullscreen: () => {
+            preventedCallbacks += 1;
+          },
+          onTogglePreviewShortcut: () => {
+            preventedCallbacks += 1;
+          },
+        }),
+        false
+      );
+      assert.equal(preventedCallbacks, 0);
+      assert.equal(preventDefaultCalls, 0);
+    }
+
+    // Malformed non-string e.key values must return false without throwing
+    for (const badKey of [undefined, null, 123]) {
+      const badEv = makeKeyEvent({ key: badKey });
+      assert.equal(
+        viewportMod.dispatchGameplayShortcutEvent(badEv, baseFlags, {
+          onTriggerHintShortcut: () => true,
+          onToggleFullscreen: () => {},
+          onTogglePreviewShortcut: () => {},
+        }),
+        false
+      );
+      assert.equal(badEv.defaultPrevented, false);
+    }
+
+    // Hint no-op (completed/unavailable puzzle) must NOT call preventDefault
+    const hintNoopEv = makeKeyEvent({ key: 'h' });
+    assert.equal(
+      viewportMod.dispatchGameplayShortcutEvent(hintNoopEv, baseFlags, {
+        onTriggerHintShortcut: () => false,
+        onToggleFullscreen: () => {},
+      }),
+      true
+    );
+    assert.equal(hintNoopEv.defaultPrevented, false);
+
+    // Hint triggered MUST call preventDefault
+    const hintOkEv = makeKeyEvent({ key: 'H' });
+    assert.equal(
+      viewportMod.dispatchGameplayShortcutEvent(hintOkEv, baseFlags, {
+        onTriggerHintShortcut: () => {
+          hintCalls += 1;
+          return true;
+        },
+        onToggleFullscreen: () => {},
+      }),
+      true
+    );
+    assert.equal(hintOkEv.defaultPrevented, true);
+    assert.equal(hintCalls, 1);
+
+    // Fullscreen web vs Android
+    const fsWebEv = makeKeyEvent({ key: 'f' });
+    assert.equal(
+      viewportMod.dispatchGameplayShortcutEvent(fsWebEv, baseFlags, {
+        onToggleFullscreen: () => {
+          fsCalls += 1;
+        },
+      }),
+      true
+    );
+    assert.equal(fsWebEv.defaultPrevented, true);
+    assert.equal(fsCalls, 1);
+
+    const fsAndroidEv = makeKeyEvent({ key: 'F' });
+    assert.equal(
+      viewportMod.dispatchGameplayShortcutEvent(fsAndroidEv, { ...baseFlags, isAndroid: true }, {
+        onToggleFullscreen: () => {
+          fsCalls += 1;
+        },
+      }),
+      false
+    );
+    assert.equal(fsAndroidEv.defaultPrevented, false);
+    assert.equal(fsCalls, 1);
+
+    // Rejected Promise & synchronous throw from onToggleFullscreen must produce zero unhandledRejection / uncaught throw
+    {
+      const unhandledRejections = [];
+      const warnCalls = [];
+      const prevWarn = console.warn;
+      const onUnhandled = (reason) => {
+        unhandledRejections.push(reason);
+      };
+      process.on('unhandledRejection', onUnhandled);
+      console.warn = (...args) => warnCalls.push(args);
+      try {
+        let rejectedCalls = 0;
+        const rejectFsEv = makeKeyEvent({ key: 'f' });
+        assert.equal(
+          viewportMod.dispatchGameplayShortcutEvent(rejectFsEv, baseFlags, {
+            onToggleFullscreen: () => {
+              rejectedCalls += 1;
+              return Promise.reject(new DOMException('Fullscreen denied by user', 'NotAllowedError'));
+            },
+          }),
+          true
+        );
+        assert.equal(rejectFsEv.defaultPrevented, true);
+        assert.equal(rejectedCalls, 1);
+
+        let syncThrowCalls = 0;
+        const throwFsEv = makeKeyEvent({ key: 'F' });
+        assert.equal(
+          viewportMod.dispatchGameplayShortcutEvent(throwFsEv, baseFlags, {
+            onToggleFullscreen: () => {
+              syncThrowCalls += 1;
+              throw new Error('sync fullscreen boom');
+            },
+          }),
+          true
+        );
+        assert.equal(throwFsEv.defaultPrevented, true);
+        assert.equal(syncThrowCalls, 1);
+
+        await new Promise((resolve) => setTimeout(resolve, 10));
+        assert.equal(unhandledRejections.length, 0);
+        assert.equal(warnCalls.length, 2);
+      } finally {
+        process.off('unhandledRejection', onUnhandled);
+        console.warn = prevWarn;
+      }
+    }
+
+    // Preview toggle
+    const previewEv = makeKeyEvent({ key: 'P' });
+    assert.equal(
+      viewportMod.dispatchGameplayShortcutEvent(previewEv, baseFlags, {
+        onToggleFullscreen: () => {},
+        onTogglePreviewShortcut: () => {
+          previewCalls += 1;
+        },
+      }),
+      true
+    );
+    assert.equal(previewEv.defaultPrevented, true);
+    assert.equal(previewCalls, 1);
+
+    // Non-gameplay key falls through cleanly
+    const plusEv = makeKeyEvent({ key: '+' });
+    assert.equal(
+      viewportMod.dispatchGameplayShortcutEvent(plusEv, baseFlags, {
+        onToggleFullscreen: () => {},
+      }),
+      false
+    );
+    assert.equal(plusEv.defaultPrevented, false);
+  }
 
   assert.deepEqual(viewportMod.resolveViewportShortcutAction('+'), { kind: 'zoom_in' });
   assert.deepEqual(viewportMod.resolveViewportShortcutAction('-'), { kind: 'zoom_out' });
@@ -305,6 +954,7 @@ export async function runTutorialSnapshotHooksTests(vite) {
   assert.equal(viewportMod.mergeNumberSetIfChanged(prevSet, diffSet), diffSet);
 
   let capturedViewportApi = null;
+  const viewportTutorialActions = [];
   function ViewportHarness() {
     capturedViewportApi = viewportMod.useViewportAndShortcuts({
       puzzle: null,
@@ -335,7 +985,11 @@ export async function runTutorialSnapshotHooksTests(vite) {
       handleUndo: () => {},
       handleRedo: () => {},
       dismissPostLoadReplayIfAwaiting: () => false,
-      markTutorialActionTried: () => {},
+      markTutorialActionTried: (action) => {
+        viewportTutorialActions.push(action);
+      },
+      onTriggerHintShortcut: () => false,
+      onTogglePreviewShortcut: () => {},
     });
     return React.createElement('div', null, String(capturedViewportApi.isFullscreen));
   }
@@ -343,6 +997,134 @@ export async function runTutorialSnapshotHooksTests(vite) {
   assert.equal(viewportHtml, '<div>false</div>');
   assert.equal(typeof capturedViewportApi.applyViewport, 'function');
   assert.equal(typeof capturedViewportApi.flushPendingViewportSave, 'function');
+
+  // Exercise handleToggleFullscreen across Android, web enter/exit, unavailable API, and rejected API
+  {
+    const prevWindow = globalThis.window;
+    const prevDocument = globalThis.document;
+    const prevWarn = console.warn;
+    try {
+      // 1) Android WebView: skips requestFullscreen and markTutorialActionTried
+      let androidReqCalls = 0;
+      globalThis.window = { CapyAndroid: {} };
+      globalThis.document = {
+        fullscreenElement: null,
+        documentElement: {
+          requestFullscreen: async () => {
+            androidReqCalls += 1;
+          },
+        },
+      };
+      await capturedViewportApi.handleToggleFullscreen();
+      assert.equal(androidReqCalls, 0);
+      assert.equal(viewportTutorialActions.length, 0);
+
+      // 2) Web enter fullscreen
+      let webReqCalls = 0;
+      globalThis.window = {};
+      globalThis.document = {
+        fullscreenElement: null,
+        documentElement: {
+          requestFullscreen: async () => {
+            webReqCalls += 1;
+          },
+        },
+      };
+      await capturedViewportApi.handleToggleFullscreen();
+      assert.equal(webReqCalls, 1);
+      assert.deepEqual(viewportTutorialActions, ['peek_fullscreen']);
+
+      // 3) Web exit fullscreen
+      let webExitCalls = 0;
+      globalThis.document = {
+        fullscreenElement: {},
+        exitFullscreen: async () => {
+          webExitCalls += 1;
+        },
+        documentElement: {},
+      };
+      await capturedViewportApi.handleToggleFullscreen();
+      assert.equal(webExitCalls, 1);
+
+      // 4) Unavailable Fullscreen API: resolves cleanly without throwing
+      globalThis.document = {
+        fullscreenElement: null,
+        documentElement: {},
+      };
+      await capturedViewportApi.handleToggleFullscreen();
+
+      // 5) Denied/rejected Fullscreen API: caught cleanly without unhandled rejection
+      const warnCalls = [];
+      console.warn = (...args) => warnCalls.push(args);
+      globalThis.document = {
+        fullscreenElement: null,
+        documentElement: {
+          requestFullscreen: async () => {
+            throw new Error('NotAllowedError');
+          },
+        },
+      };
+      await capturedViewportApi.handleToggleFullscreen();
+      assert.equal(warnCalls.length, 1);
+
+      // 6) GameTopBar SSR markup preserves exact aria-label while surfacing (P)/(F) tooltips & aria-keyshortcuts
+      const baseTopBarProps = {
+        progressPercentage: 42,
+        isPreviewMode: false,
+        isCompleted: false,
+        isFullscreen: false,
+        onPickImage: () => {},
+        onTogglePreview: () => {},
+        onToggleFullscreen: () => {},
+        onOpenSettings: () => {},
+        onOpenSaves: () => {},
+      };
+      globalThis.window = {};
+      const topBarWebHtml = renderToStaticMarkup(
+        React.createElement(gameTopBarMod.GameTopBar, baseTopBarProps)
+      );
+      assert.ok(topBarWebHtml.includes('aria-label="Show Original Preview"'));
+      assert.ok(topBarWebHtml.includes('title="Show Original Preview (P)"'));
+      assert.ok(topBarWebHtml.includes('aria-keyshortcuts="P"'));
+      assert.ok(topBarWebHtml.includes('aria-label="Display Full Screen"'));
+      assert.ok(topBarWebHtml.includes('title="Display Full Screen (F)"'));
+      assert.ok(topBarWebHtml.includes('aria-keyshortcuts="F"'));
+
+      const topBarActiveHtml = renderToStaticMarkup(
+        React.createElement(gameTopBarMod.GameTopBar, {
+          ...baseTopBarProps,
+          isPreviewMode: true,
+          isFullscreen: true,
+        })
+      );
+      assert.ok(topBarActiveHtml.includes('aria-label="Return to Puzzle"'));
+      assert.ok(topBarActiveHtml.includes('title="Return to Puzzle (P)"'));
+      assert.ok(topBarActiveHtml.includes('aria-label="Exit Full Screen"'));
+      assert.ok(topBarActiveHtml.includes('title="Exit Full Screen (F)"'));
+
+      globalThis.window = { CapyAndroid: {} };
+      const topBarAndroidHtml = renderToStaticMarkup(
+        React.createElement(gameTopBarMod.GameTopBar, baseTopBarProps)
+      );
+      assert.ok(topBarAndroidHtml.includes('aria-label="Show Original Preview"'));
+      assert.ok(topBarAndroidHtml.includes('title="Show Original Preview"'));
+      assert.equal(topBarAndroidHtml.includes('Show Original Preview (P)'), false);
+      assert.equal(topBarAndroidHtml.includes('aria-keyshortcuts'), false);
+      assert.equal(topBarAndroidHtml.includes('topbar-fullscreen-btn'), false);
+    } finally {
+      console.warn = prevWarn;
+      if (prevWindow === undefined) {
+        delete globalThis.window;
+      } else {
+        globalThis.window = prevWindow;
+      }
+      if (prevDocument === undefined) {
+        delete globalThis.document;
+      } else {
+        globalThis.document = prevDocument;
+      }
+    }
+  }
 
   // 4. usePaintController.ts pure helpers + SSR smoke test
   const parsedWhite = paintMod.parseHexToPaletteFields('ffffff');
@@ -448,10 +1230,13 @@ export async function runTutorialSnapshotHooksTests(vite) {
   assert.equal(renderToStaticMarkup(React.createElement(PaintHarness)), '<div>paint-ok</div>');
   assert.equal(typeof capturedPaintApi.attemptFillRegion, 'function');
   assert.equal(typeof capturedPaintApi.triggerHint, 'function');
+  assert.equal(capturedPaintApi.triggerHint(), false);
 
   // Guard regressions on live usePaintController handlers
   let paintSetPuzzleCalls = 0;
   let paintSetActiveColorCalls = 0;
+  let guardedHintRegionId = null;
+  const guardedTutorialActions = [];
   const loadedPaintCoopRef = createRef({
     puzzle,
     activeSnapshotId: 'snap-guard',
@@ -495,10 +1280,14 @@ export async function runTutorialSnapshotHooksTests(vite) {
       setActiveColorId: () => {
         paintSetActiveColorCalls += 1;
       },
-      setHintRegionId: () => {},
+      setHintRegionId: (id) => {
+        guardedHintRegionId = id;
+      },
       setSnapshots: () => {},
       setLifetimeStats: () => {},
-      markTutorialActionTried: () => {},
+      markTutorialActionTried: (action) => {
+        guardedTutorialActions.push(action);
+      },
     });
     return React.createElement('div', null, 'paint-guard-ok');
   }
@@ -526,11 +1315,18 @@ export async function runTutorialSnapshotHooksTests(vite) {
   assert.equal(paintSetPuzzleCalls, 0);
   assert.equal(paintSetActiveColorCalls, 0);
 
-  // triggerHint must not mutate activeColorId when target color has no unfilled regions
-  guardedPaintApi.triggerHint(999);
-  guardedPaintApi.triggerHint(2);
+  // triggerHint must return false and not mutate activeColorId when target color has no unfilled regions
+  assert.equal(guardedPaintApi.triggerHint(999), false);
+  assert.equal(guardedPaintApi.triggerHint(2), false);
   assert.equal(loadedPaintCoopRef.current.activeColorId, 1);
   assert.equal(paintSetActiveColorCalls, 0);
+  assert.equal(guardedHintRegionId, null);
+  assert.equal(guardedTutorialActions.length, 0);
+
+  // triggerHint returns true and records hint target + tutorial action when an unfilled region exists
+  assert.equal(guardedPaintApi.triggerHint(1), true);
+  assert.ok(guardedHintRegionId === 10 || guardedHintRegionId === 11);
+  assert.deepEqual(guardedTutorialActions, ['hint']);
 
   // 5. useSnapshotLibrary.ts pure helpers + SSR smoke test
   assert.equal(snapshotMod.isDefaultGeneratorConfig(typesMod.DEFAULT_GENERATOR_CONFIG), true);
@@ -788,4 +1584,18 @@ export async function runTutorialSnapshotHooksTests(vite) {
   );
   assert.ok(appSrc.includes('usePaintController('), 'App.tsx must wire usePaintController');
   assert.ok(appSrc.includes('useSnapshotLibrary('), 'App.tsx must wire useSnapshotLibrary');
+  assert.ok(
+    appSrc.includes('onTogglePreviewShortcut: handleTopBarTogglePreview'),
+    'App.tsx must wire onTogglePreviewShortcut through handleTopBarTogglePreview'
+  );
+  assert.ok(
+    appSrc.includes('onTriggerHintShortcut: handleViewportHintShortcut'),
+    'App.tsx must wire onTriggerHintShortcut through handleViewportHintShortcut'
+  );
+  assert.ok(
+    /useIsomorphicLayoutEffect\(\s*\(\)\s*=>\s*\{\s*triggerHintShortcutRef\.current\s*=\s*handleHintShortcut;/.test(
+      appSrc
+    ),
+    'App.tsx must sync triggerHintShortcutRef inside useIsomorphicLayoutEffect'
+  );
 }

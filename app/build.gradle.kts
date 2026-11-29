@@ -20,8 +20,8 @@ android {
 
     defaultConfig {
         applicationId = "com.capyboop.paint"
-        minSdk = 24
-        targetSdk = 36
+        minSdk = 26
+        targetSdk = 37
         versionCode = capyVersionCode
         versionName = capyVersionName
 

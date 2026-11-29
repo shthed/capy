@@ -883,10 +883,12 @@ export async function runCiDevWorkflowTests({ projectRoot, logUnitStart, logUnit
       ref = 'refs/pull/499/merge',
       payload = {},
       changedFiles = [{ filename: 'web/src/App.tsx' }],
+      listFilesError = null,
       prDetails = { mergeable: true },
       pullsList = [],
       commitsByRef = null,
       compareMap = null,
+      compareError = null,
     } = {}) => {
       const prevBaseUrl = process.env.BASE_PREVIEW_URL;
       process.env.BASE_PREVIEW_URL = 'https://shthed.github.io/capy';
@@ -909,18 +911,22 @@ export async function runCiDevWorkflowTests({ projectRoot, logUnitStart, logUnit
         rest: {
           pulls: {
             list: async () => ({ data: pullsList }),
-            listFiles: async () => ({ data: changedFiles }),
+            listFiles: async () => {
+              if (listFilesError) throw listFilesError;
+              return { data: changedFiles };
+            },
             get: async () => ({ data: prDetails }),
           },
-          ...(commitsByRef || compareMap
+          ...(commitsByRef || compareMap || compareError
             ? {
                 repos: {
                   getCommit: async ({ ref: commitRef }) => ({
                     data: commitsByRef?.[commitRef] || {},
                   }),
-                  compareCommitsWithBasehead: async ({ basehead }) => ({
-                    data: compareMap?.[basehead] || { ahead_by: 1 },
-                  }),
+                  compareCommitsWithBasehead: async ({ basehead }) => {
+                    if (compareError) throw compareError;
+                    return { data: compareMap?.[basehead] || { ahead_by: 1 } };
+                  },
                 },
               }
             : {}),
@@ -1162,7 +1168,7 @@ export async function runCiDevWorkflowTests({ projectRoot, logUnitStart, logUnit
     });
     assert.equal(deployMainSyncDivergedRes.outputs.is_main_sync, 'false');
 
-    // Non-web-only PR (e.g. .github/workflows or app/ only) must output has_web_changes='false'
+    // Non-web-only PR (e.g. .github/workflows or app/ only) must output has_web_changes='false', has_e2e_changes='false', e2e_mode='skip'
     const deployNonWebPrRes = await runDeployTargetCase({
       eventName: 'pull_request',
       ref: 'refs/pull/712/merge',
@@ -1180,8 +1186,10 @@ export async function runCiDevWorkflowTests({ projectRoot, logUnitStart, logUnit
     });
     assert.equal(deployNonWebPrRes.outputs.is_docs_only, 'false');
     assert.equal(deployNonWebPrRes.outputs.has_web_changes, 'false');
+    assert.equal(deployNonWebPrRes.outputs.has_e2e_changes, 'false');
+    assert.equal(deployNonWebPrRes.outputs.e2e_mode, 'skip');
 
-    // Web-touching PR must output has_web_changes='true'
+    // Runtime web-touching beta PR must output has_web_changes='true', has_e2e_changes='false', e2e_mode='smoke'
     const deployWebPrRes = await runDeployTargetCase({
       eventName: 'pull_request',
       ref: 'refs/pull/713/merge',
@@ -1198,8 +1206,222 @@ export async function runCiDevWorkflowTests({ projectRoot, logUnitStart, logUnit
       changedFiles: [{ filename: 'web/src/App.tsx' }],
     });
     assert.equal(deployWebPrRes.outputs.has_web_changes, 'true');
+    assert.equal(deployWebPrRes.outputs.has_e2e_changes, 'false');
+    assert.equal(deployWebPrRes.outputs.e2e_mode, 'smoke');
 
-    // Non-web push to main (workflow-only) must output has_web_changes='false'
+    // Unit-test / sanity / config-only PR to beta must skip browser E2E
+    const deployUnitOnlyPrRes = await runDeployTargetCase({
+      eventName: 'pull_request',
+      ref: 'refs/pull/714/merge',
+      sha: 'abc125',
+      payload: {
+        pull_request: {
+          number: 714,
+          draft: false,
+          head: { ref: 'ci/unit-only', sha: 'def458', repo: { full_name: 'shthed/capy' } },
+          base: { ref: 'beta' },
+          mergeable: true,
+        },
+      },
+      changedFiles: [
+        { filename: 'web/scripts/tests/unit/ci-dev-gates.test.mjs' },
+        { filename: 'web/scripts/focus-trap.test.mjs' },
+        { filename: 'web/scripts/sanity.mjs' },
+        { filename: 'web/.oxlintrc.json' },
+      ],
+    });
+    assert.equal(deployUnitOnlyPrRes.outputs.is_docs_only, 'false');
+    assert.equal(deployUnitOnlyPrRes.outputs.has_web_changes, 'false');
+    assert.equal(deployUnitOnlyPrRes.outputs.has_e2e_changes, 'false');
+    assert.equal(deployUnitOnlyPrRes.outputs.e2e_mode, 'skip');
+
+    // Every allowlisted runtime web path must trigger smoke E2E on a ready beta PR
+    for (const runtimePath of [
+      'web/src/App.tsx',
+      'web/public/sw.js',
+      'web/index.html',
+      'web/package.json',
+      'web/package-lock.json',
+      'web/vite.config.ts',
+      'web/tsconfig.json',
+    ]) {
+      const runtimePrRes = await runDeployTargetCase({
+        eventName: 'pull_request',
+        ref: 'refs/pull/715/merge',
+        sha: 'abc126',
+        payload: {
+          pull_request: {
+            number: 715,
+            draft: false,
+            head: { ref: 'feature/runtime-path', sha: 'def459', repo: { full_name: 'shthed/capy' } },
+            base: { ref: 'beta' },
+            mergeable: true,
+          },
+        },
+        changedFiles: [{ filename: runtimePath }],
+      });
+      assert.equal(runtimePrRes.outputs.has_web_changes, 'true', `${runtimePath} must set has_web_changes='true'`);
+      assert.equal(runtimePrRes.outputs.has_e2e_changes, 'false', `${runtimePath} must keep has_e2e_changes='false'`);
+      assert.equal(runtimePrRes.outputs.e2e_mode, 'smoke', `${runtimePath} on beta PR must set e2e_mode='smoke'`);
+    }
+
+    // E2E harness / orchestrator changes on beta PR must escalate to full E2E
+    for (const e2ePath of ['web/scripts/tests/e2e/runner.mjs', 'web/scripts/test.mjs']) {
+      const e2eOnlyPrRes = await runDeployTargetCase({
+        eventName: 'pull_request',
+        ref: 'refs/pull/716/merge',
+        sha: 'abc127',
+        payload: {
+          pull_request: {
+            number: 716,
+            draft: false,
+            head: { ref: 'test/e2e-harness', sha: 'def460', repo: { full_name: 'shthed/capy' } },
+            base: { ref: 'beta' },
+            mergeable: true,
+          },
+        },
+        changedFiles: [{ filename: e2ePath }],
+      });
+      assert.equal(e2eOnlyPrRes.outputs.has_web_changes, 'false', `${e2ePath} must keep has_web_changes='false'`);
+      assert.equal(e2eOnlyPrRes.outputs.has_e2e_changes, 'true', `${e2ePath} must set has_e2e_changes='true'`);
+      assert.equal(e2eOnlyPrRes.outputs.e2e_mode, 'full', `${e2ePath} on beta PR must set e2e_mode='full'`);
+    }
+
+    // Mixed runtime web + E2E PR to beta must escalate to full E2E
+    const deployMixedWebE2ePrRes = await runDeployTargetCase({
+      eventName: 'pull_request',
+      ref: 'refs/pull/717/merge',
+      sha: 'abc128',
+      payload: {
+        pull_request: {
+          number: 717,
+          draft: false,
+          head: { ref: 'feature/web-and-e2e', sha: 'def461', repo: { full_name: 'shthed/capy' } },
+          base: { ref: 'beta' },
+          mergeable: true,
+        },
+      },
+      changedFiles: [
+        { filename: 'web/src/App.tsx' },
+        { filename: 'web/scripts/tests/e2e/helpers.mjs' },
+      ],
+    });
+    assert.equal(deployMixedWebE2ePrRes.outputs.has_web_changes, 'true');
+    assert.equal(deployMixedWebE2ePrRes.outputs.has_e2e_changes, 'true');
+    assert.equal(deployMixedWebE2ePrRes.outputs.e2e_mode, 'full');
+
+    // Draft PRs (both beta and main) must always skip E2E
+    for (const draftBase of ['beta', 'main']) {
+      const draftPrRes = await runDeployTargetCase({
+        eventName: 'pull_request',
+        ref: 'refs/pull/718/merge',
+        sha: 'abc129',
+        payload: {
+          pull_request: {
+            number: 718,
+            draft: true,
+            head: { ref: 'wip/draft-pr', sha: 'def462', repo: { full_name: 'shthed/capy' } },
+            base: { ref: draftBase },
+            mergeable: true,
+          },
+        },
+        prDetails: { mergeable: true, draft: true },
+        changedFiles: [
+          { filename: 'web/src/App.tsx' },
+          { filename: 'web/scripts/tests/e2e/runner.mjs' },
+        ],
+      });
+      assert.equal(draftPrRes.outputs.is_draft, 'true');
+      assert.equal(draftPrRes.outputs.e2e_mode, 'skip', `Draft PR targeting ${draftBase} must skip E2E`);
+    }
+
+    // Ready non-docs Release Promotion PR targeting main must always run full E2E (even with unit-test or workflow files only)
+    const deployMainPromotionPrRes = await runDeployTargetCase({
+      eventName: 'pull_request',
+      ref: 'refs/pull/719/merge',
+      sha: 'abc130',
+      payload: {
+        pull_request: {
+          number: 719,
+          draft: false,
+          head: { ref: 'beta', sha: 'def463', repo: { full_name: 'shthed/capy' } },
+          base: { ref: 'main' },
+          mergeable: true,
+        },
+      },
+      changedFiles: [
+        { filename: '.github/workflows/deploy-branch.yml' },
+        { filename: 'web/scripts/tests/unit/ci-dev-gates.test.mjs' },
+      ],
+    });
+    assert.equal(deployMainPromotionPrRes.outputs.has_web_changes, 'false');
+    assert.equal(deployMainPromotionPrRes.outputs.has_e2e_changes, 'false');
+    assert.equal(deployMainPromotionPrRes.outputs.e2e_mode, 'full');
+
+    // Docs-only PR targeting main must skip E2E
+    const deployDocsMainPrRes = await runDeployTargetCase({
+      eventName: 'pull_request',
+      ref: 'refs/pull/720/merge',
+      sha: 'abc131',
+      payload: {
+        pull_request: {
+          number: 720,
+          draft: false,
+          head: { ref: 'docs/main-only', sha: 'def464', repo: { full_name: 'shthed/capy' } },
+          base: { ref: 'main' },
+          mergeable: true,
+        },
+      },
+      changedFiles: [{ filename: 'TESTING.md' }, { filename: 'DEV.md' }],
+    });
+    assert.equal(deployDocsMainPrRes.outputs.skip, 'true');
+    assert.equal(deployDocsMainPrRes.outputs.is_docs_only, 'true');
+    assert.equal(deployDocsMainPrRes.outputs.e2e_mode, 'skip');
+
+    // Verified sync/beta-from-main -> beta PR must skip E2E even when runtime web files appear in diff
+    assert.equal(deployMainSyncExactRes.outputs.e2e_mode, 'skip');
+
+    // Fail-closed: PR pulls.listFiles error or empty file list must fail closed to full E2E
+    const deployPrListErrorRes = await runDeployTargetCase({
+      eventName: 'pull_request',
+      ref: 'refs/pull/721/merge',
+      sha: 'abc132',
+      payload: {
+        pull_request: {
+          number: 721,
+          draft: false,
+          head: { ref: 'feature/api-err', sha: 'def465', repo: { full_name: 'shthed/capy' } },
+          base: { ref: 'beta' },
+          mergeable: true,
+        },
+      },
+      listFilesError: new Error('GitHub API 503'),
+    });
+    assert.equal(deployPrListErrorRes.outputs.has_web_changes, 'true');
+    assert.equal(deployPrListErrorRes.outputs.has_e2e_changes, 'true');
+    assert.equal(deployPrListErrorRes.outputs.e2e_mode, 'full');
+    assert.ok(deployPrListErrorRes.warnings.some((w) => w.includes('GitHub API 503')));
+
+    const deployPrEmptyFilesRes = await runDeployTargetCase({
+      eventName: 'pull_request',
+      ref: 'refs/pull/722/merge',
+      sha: 'abc133',
+      payload: {
+        pull_request: {
+          number: 722,
+          draft: false,
+          head: { ref: 'feature/empty-files', sha: 'def466', repo: { full_name: 'shthed/capy' } },
+          base: { ref: 'beta' },
+          mergeable: true,
+        },
+      },
+      changedFiles: [],
+    });
+    assert.equal(deployPrEmptyFilesRes.outputs.has_web_changes, 'true');
+    assert.equal(deployPrEmptyFilesRes.outputs.has_e2e_changes, 'true');
+    assert.equal(deployPrEmptyFilesRes.outputs.e2e_mode, 'full');
+
+    // Non-web push to main (workflow-only) must output has_web_changes='false', has_e2e_changes='false', e2e_mode='skip'
     const deployNonWebMainPushRes = await runDeployTargetCase({
       eventName: 'push',
       ref: 'refs/heads/main',
@@ -1214,20 +1436,194 @@ export async function runCiDevWorkflowTests({ projectRoot, logUnitStart, logUnit
       },
     });
     assert.equal(deployNonWebMainPushRes.outputs.has_web_changes, 'false');
+    assert.equal(deployNonWebMainPushRes.outputs.has_e2e_changes, 'false');
+    assert.equal(deployNonWebMainPushRes.outputs.e2e_mode, 'skip');
+
+    // Push to main with unit tests only must skip E2E
+    const deployUnitOnlyMainPushRes = await runDeployTargetCase({
+      eventName: 'push',
+      ref: 'refs/heads/main',
+      sha: '2222222222222222222222222222222222222222',
+      payload: {
+        before: '1111111111111111111111111111111111111111',
+      },
+      compareMap: {
+        '1111111111111111111111111111111111111111...2222222222222222222222222222222222222222': {
+          files: [{ filename: 'web/scripts/tests/unit/ci-dev-gates.test.mjs' }, { filename: 'web/scripts/sanity.mjs' }],
+        },
+      },
+    });
+    assert.equal(deployUnitOnlyMainPushRes.outputs.has_web_changes, 'false');
+    assert.equal(deployUnitOnlyMainPushRes.outputs.has_e2e_changes, 'false');
+    assert.equal(deployUnitOnlyMainPushRes.outputs.e2e_mode, 'skip');
+
+    // Push to main with runtime web changes must run full E2E
+    const deployWebMainPushRes = await runDeployTargetCase({
+      eventName: 'push',
+      ref: 'refs/heads/main',
+      sha: '2222222222222222222222222222222222222222',
+      payload: {
+        before: '1111111111111111111111111111111111111111',
+      },
+      compareMap: {
+        '1111111111111111111111111111111111111111...2222222222222222222222222222222222222222': {
+          files: [{ filename: 'web/src/App.tsx' }],
+        },
+      },
+    });
+    assert.equal(deployWebMainPushRes.outputs.has_web_changes, 'true');
+    assert.equal(deployWebMainPushRes.outputs.has_e2e_changes, 'false');
+    assert.equal(deployWebMainPushRes.outputs.e2e_mode, 'full');
+
+    // Push to main with E2E harness changes only must run full E2E
+    const deployE2eMainPushRes = await runDeployTargetCase({
+      eventName: 'push',
+      ref: 'refs/heads/main',
+      sha: '2222222222222222222222222222222222222222',
+      payload: {
+        before: '1111111111111111111111111111111111111111',
+      },
+      compareMap: {
+        '1111111111111111111111111111111111111111...2222222222222222222222222222222222222222': {
+          files: [{ filename: 'web/scripts/tests/e2e/runner.mjs' }],
+        },
+      },
+    });
+    assert.equal(deployE2eMainPushRes.outputs.has_web_changes, 'false');
+    assert.equal(deployE2eMainPushRes.outputs.has_e2e_changes, 'true');
+    assert.equal(deployE2eMainPushRes.outputs.e2e_mode, 'full');
+
+    // Push to main fail-closed cases: >= 300 files, zero beforeSha, and compare API error
+    const deployTruncatedMainPushRes = await runDeployTargetCase({
+      eventName: 'push',
+      ref: 'refs/heads/main',
+      sha: '2222222222222222222222222222222222222222',
+      payload: {
+        before: '1111111111111111111111111111111111111111',
+      },
+      compareMap: {
+        '1111111111111111111111111111111111111111...2222222222222222222222222222222222222222': {
+          files: Array.from({ length: 300 }, (_, i) => ({ filename: `docs/file-${i}.md` })),
+        },
+      },
+    });
+    assert.equal(deployTruncatedMainPushRes.outputs.has_web_changes, 'true');
+    assert.equal(deployTruncatedMainPushRes.outputs.e2e_mode, 'full');
+
+    const deployZeroBeforeMainPushRes = await runDeployTargetCase({
+      eventName: 'push',
+      ref: 'refs/heads/main',
+      sha: '2222222222222222222222222222222222222222',
+      payload: {
+        before: '0000000000000000000000000000000000000000',
+      },
+    });
+    assert.equal(deployZeroBeforeMainPushRes.outputs.has_web_changes, 'true');
+    assert.equal(deployZeroBeforeMainPushRes.outputs.e2e_mode, 'full');
+
+    const deployCompareErrorMainPushRes = await runDeployTargetCase({
+      eventName: 'push',
+      ref: 'refs/heads/main',
+      sha: '2222222222222222222222222222222222222222',
+      payload: {
+        before: '1111111111111111111111111111111111111111',
+      },
+      compareError: new Error('Compare timeout'),
+    });
+    assert.equal(deployCompareErrorMainPushRes.outputs.has_web_changes, 'true');
+    assert.equal(deployCompareErrorMainPushRes.outputs.e2e_mode, 'full');
+
+    // Push to beta with runtime web changes must skip E2E (post-merge beta deploy)
+    const deployWebBetaPushRes = await runDeployTargetCase({
+      eventName: 'push',
+      ref: 'refs/heads/beta',
+      sha: '2222222222222222222222222222222222222222',
+      payload: {
+        before: '1111111111111111111111111111111111111111',
+      },
+      compareMap: {
+        '1111111111111111111111111111111111111111...2222222222222222222222222222222222222222': {
+          files: [{ filename: 'web/src/App.tsx' }],
+        },
+      },
+    });
+    assert.equal(deployWebBetaPushRes.outputs.has_web_changes, 'true');
+    assert.equal(deployWebBetaPushRes.outputs.e2e_mode, 'skip');
+
+    // workflow_dispatch matrix: main -> full, beta + run_e2e=false -> skip, beta + run_e2e=true -> full, unlinked skipped branch + run_e2e=true -> skip
+    const deployDispatchMainRes = await runDeployTargetCase({
+      eventName: 'workflow_dispatch',
+      ref: 'refs/heads/main',
+      payload: { inputs: { target_branch: 'main', run_e2e: false } },
+    });
+    assert.equal(deployDispatchMainRes.outputs.target_dir, '.');
+    assert.equal(deployDispatchMainRes.outputs.e2e_mode, 'full');
+
+    const deployDispatchBetaNoE2eRes = await runDeployTargetCase({
+      eventName: 'workflow_dispatch',
+      ref: 'refs/heads/main',
+      payload: { inputs: { target_branch: 'beta', run_e2e: false } },
+    });
+    assert.equal(deployDispatchBetaNoE2eRes.outputs.target_dir, 'beta');
+    assert.equal(deployDispatchBetaNoE2eRes.outputs.e2e_mode, 'skip');
+
+    const deployDispatchBetaForceE2eRes = await runDeployTargetCase({
+      eventName: 'workflow_dispatch',
+      ref: 'refs/heads/main',
+      payload: { inputs: { target_branch: 'beta', run_e2e: true } },
+    });
+    assert.equal(deployDispatchBetaForceE2eRes.outputs.target_dir, 'beta');
+    assert.equal(deployDispatchBetaForceE2eRes.outputs.e2e_mode, 'full');
+
+    const deployDispatchUnlinkedSkippedRes = await runDeployTargetCase({
+      eventName: 'workflow_dispatch',
+      ref: 'refs/heads/main',
+      payload: { inputs: { target_branch: 'feature/no-open-pr', allow_without_pr: false, run_e2e: true } },
+      pullsList: [],
+    });
+    assert.equal(deployDispatchUnlinkedSkippedRes.outputs.skip, 'true');
+    assert.equal(deployDispatchUnlinkedSkippedRes.outputs.e2e_mode, 'skip');
 
     const deployYaml = fs.readFileSync(
       path.resolve(projectRoot, '../.github/workflows/deploy-branch.yml'),
       'utf8'
     );
     assert.equal(deployYaml.includes('github.event.inputs.target_branch'), true);
-    assert.equal(deployYaml.includes('actions/cache@v6'), true);
     assert.equal(
-      deployYaml.includes("github.base_ref == 'main' || (github.base_ref == 'beta' && needs.prepare.outputs.has_web_changes == 'true')"),
+      /uses:\s+actions\/cache@[0-9a-f]{40}\s+#\s*v6\b/.test(deployYaml),
+      true,
+      'deploy-branch.yml must pin actions/cache to a 40-char commit SHA with # v6 comment'
+    );
+    const pinnedWorkflowDir = path.resolve(projectRoot, '../.github/workflows');
+    const pinnedWorkflowFiles = fs
+      .readdirSync(pinnedWorkflowDir)
+      .filter((name) => name.endsWith('.yml') || name.endsWith('.yaml'));
+    assert.ok(pinnedWorkflowFiles.length > 0, 'Expected GitHub Actions workflow files');
+    let pinnedUsesCount = 0;
+    for (const wfFile of pinnedWorkflowFiles) {
+      const wfText = fs.readFileSync(path.join(pinnedWorkflowDir, wfFile), 'utf8');
+      for (const line of wfText.split(/\r?\n/)) {
+        const match = /^\s*(?:-\s+)?uses:\s+(.+)$/.exec(line);
+        if (!match) continue;
+        const ref = match[1].trim();
+        assert.match(
+          ref,
+          /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_./-]+@[0-9a-f]{40}\s+#\s*v\d+$/,
+          `Workflow ${wfFile} must pin third-party action "${ref}" to a 40-char commit SHA with # vN comment`
+        );
+        pinnedUsesCount += 1;
+      }
+    }
+    assert.ok(pinnedUsesCount >= 69, `Expected >= 69 SHA-pinned uses refs across workflows, got ${pinnedUsesCount}`);
+    assert.equal(
+      deployYaml.includes("needs.prepare.outputs.e2e_mode == 'smoke' || needs.prepare.outputs.e2e_mode == 'full'"),
       true
     );
     assert.equal(deployYaml.includes("github.event.pull_request.user.login != 'dependabot[bot]'"), true);
     assert.equal(deployYaml.includes('steps.target.outputs.is_docs_only'), true);
     assert.equal(deployYaml.includes('steps.target.outputs.has_web_changes'), true);
+    assert.equal(deployYaml.includes('steps.target.outputs.has_e2e_changes'), true);
+    assert.equal(deployYaml.includes('steps.target.outputs.e2e_mode'), true);
     assert.equal(deployYaml.includes('needs.prepare.outputs.is_main_sync'), true);
     assert.equal(deployYaml.includes('node-modules-cache'), true);
     assert.equal(deployYaml.includes('android_build:'), true);
@@ -1235,6 +1631,7 @@ export async function runCiDevWorkflowTests({ projectRoot, logUnitStart, logUnit
     assert.equal(deployYaml.includes('deploy_preview:'), true);
     assert.equal(deployYaml.includes('web-dist-'), true);
     assert.equal(deployYaml.includes('node scripts/test.mjs --unit'), true);
+    assert.equal(deployYaml.includes('npm run test:e2e:smoke'), true);
     assert.equal(deployYaml.includes('npm run test:e2e -- --workers=4'), true);
     assert.equal(deployYaml.includes('include-hidden-files: true'), true);
     assert.equal(deployYaml.includes('cp -a web/dist/. staging/web/'), true);
@@ -1242,12 +1639,82 @@ export async function runCiDevWorkflowTests({ projectRoot, logUnitStart, logUnit
     assert.equal(deployYaml.includes('needs: [prepare, build, android_build, e2e_release_gate]'), true);
     assert.equal(deployYaml.includes("needs.e2e_release_gate.result == 'success'"), true);
     assert.equal(
+      deployYaml.includes("needs.prepare.outputs.e2e_mode == 'skip' && needs.e2e_release_gate.result == 'skipped'"),
+      true
+    );
+    assert.equal(
       /e2e_release_gate:[\s\S]*?VITE_GOOGLE_CLIENT_ID:\s*\$\{\{\s*vars\.VITE_GOOGLE_CLIENT_ID\s*\}\}/.test(
         deployYaml
       ),
       true
     );
     assert.equal(deployYaml.includes("--exclude 'alpha/'"), true);
+
+    // Programmatically parse deploy-branch.yml and evaluate e2e_release_gate.if, deploy.if, and E2E shell step syntax
+    const parsedDeployWorkflow = parseYaml(deployYaml, 'deploy-branch.yml');
+    const e2eGateIfExpr = parsedDeployWorkflow?.jobs?.e2e_release_gate?.if;
+    const deployPagesIfExpr = parsedDeployWorkflow?.jobs?.deploy?.if;
+    assert.equal(typeof e2eGateIfExpr, 'string');
+    assert.equal(typeof deployPagesIfExpr, 'string');
+    const compileDeployIf = (expr) => {
+      const jsExpr = expr.replace(
+        /(?<![\w'"])(?:github|needs)(?:\.[a-zA-Z0-9_]+)+/g,
+        (match) => match.replaceAll('.', '?.')
+      );
+      const fn = new Function('github', 'needs', 'always', `return Boolean(${jsExpr});`);
+      return (githubCtx, needsCtx) => fn(githubCtx, needsCtx, () => true);
+    };
+    const evalE2eGateIf = compileDeployIf(e2eGateIfExpr);
+    const evalDeployPagesIf = compileDeployIf(deployPagesIfExpr);
+
+    const makeNeeds = ({
+      skip = 'false',
+      is_main_sync = 'false',
+      target_dir = '.',
+      e2e_mode = 'full',
+      build_result = 'success',
+      android_result = 'success',
+      e2e_result = 'success',
+    } = {}) => ({
+      prepare: { result: 'success', outputs: { skip, is_main_sync, target_dir, e2e_mode } },
+      build: { result: build_result },
+      android_build: { result: android_result },
+      e2e_release_gate: { result: e2e_result },
+    });
+    const mainPushGithubCtx = {
+      event_name: 'push',
+      repository: 'shthed/capy',
+      event: { repository: { has_pages: true } },
+    };
+
+    assert.equal(evalE2eGateIf(mainPushGithubCtx, makeNeeds({ e2e_mode: 'skip' })), false);
+    assert.equal(evalE2eGateIf(mainPushGithubCtx, makeNeeds({ e2e_mode: 'smoke' })), true);
+    assert.equal(evalE2eGateIf(mainPushGithubCtx, makeNeeds({ e2e_mode: 'full' })), true);
+    assert.equal(evalE2eGateIf(mainPushGithubCtx, makeNeeds({ e2e_mode: '' })), false);
+    assert.equal(evalE2eGateIf(mainPushGithubCtx, makeNeeds({ e2e_mode: 'full', skip: 'true' })), false);
+    assert.equal(evalE2eGateIf(mainPushGithubCtx, makeNeeds({ e2e_mode: 'full', is_main_sync: 'true' })), false);
+    assert.equal(evalE2eGateIf(mainPushGithubCtx, makeNeeds({ e2e_mode: 'smoke', build_result: 'failure' })), false);
+
+    assert.equal(evalDeployPagesIf(mainPushGithubCtx, makeNeeds({ e2e_mode: 'full', e2e_result: 'success' })), true);
+    assert.equal(evalDeployPagesIf(mainPushGithubCtx, makeNeeds({ e2e_mode: 'full', e2e_result: 'failure' })), false);
+    assert.equal(evalDeployPagesIf(mainPushGithubCtx, makeNeeds({ e2e_mode: 'full', e2e_result: 'skipped' })), false);
+    assert.equal(evalDeployPagesIf(mainPushGithubCtx, makeNeeds({ e2e_mode: 'skip', e2e_result: 'skipped' })), true);
+    assert.equal(evalDeployPagesIf(mainPushGithubCtx, makeNeeds({ e2e_mode: 'skip', e2e_result: 'failure' })), false);
+
+    const e2eRunStep = (parsedDeployWorkflow?.jobs?.e2e_release_gate?.steps || []).find((s) =>
+      String(s?.name || '').includes('Headless Chromium E2E Suite')
+    );
+    assert.ok(e2eRunStep && typeof e2eRunStep.run === 'string', 'Expected E2E execution step in e2e_release_gate');
+    assert.equal(e2eRunStep?.env?.E2E_MODE, '${{ needs.prepare.outputs.e2e_mode }}');
+    execFileSync(
+      'bash',
+      ['--norc', '--noprofile', '-n'],
+      {
+        input: e2eRunStep.run,
+        encoding: 'utf8',
+        env: { ...process.env, BASH_ENV: '', PS1: '' },
+      }
+    );
 
     // Verify modular parallel E2E suite registry, smoke selection & lossless sharding
     const e2eRunnerMod = await import('../e2e/runner.mjs');

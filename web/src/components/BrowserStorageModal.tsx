@@ -9,6 +9,7 @@ import {
   Trash2,
   X,
 } from 'lucide-react';
+import { useFocusTrap } from '../hooks/useFocusTrap';
 import { NativeBridge } from '../services/NativeBridge';
 import {
   analyzeBrowserStorage,
@@ -618,10 +619,13 @@ export const BrowserStorageModal: React.FC<BrowserStorageModalProps> = ({
   const [busyAction, setBusyAction] = useState<CleanupActionId | null>(null);
   const [actionNotice, setActionNotice] = useState<ActionNoticeState | null>(null);
 
+  const dialogRef = useRef<HTMLDivElement | null>(null);
   const busyActionRef = useRef<CleanupActionId | null>(null);
   const scanSeqRef = useRef(0);
   const isOpenRef = useRef(isOpen);
   const isMountedRef = useRef(true);
+
+  useFocusTrap(dialogRef, { isOpen });
 
   useEffect(() => {
     isMountedRef.current = true;
@@ -777,11 +781,13 @@ export const BrowserStorageModal: React.FC<BrowserStorageModalProps> = ({
       }}
     >
       <div
+        ref={dialogRef}
         role="dialog"
         aria-modal="true"
         aria-label="Browser Storage"
+        tabIndex={-1}
         data-testid="browser-storage-modal"
-        className="w-full h-full sm:h-auto sm:max-h-[85vh] sm:max-w-xl bg-slate-900 sm:border sm:border-slate-800 sm:rounded-2xl shadow-2xl flex flex-col overflow-hidden"
+        className="w-full h-full sm:h-auto sm:max-h-[85vh] sm:max-w-xl bg-slate-900 sm:border sm:border-slate-800 sm:rounded-2xl shadow-2xl flex flex-col overflow-hidden outline-none"
       >
         <div className="flex items-center justify-between gap-2 px-4 py-3 border-b border-slate-800 bg-slate-950/70 shrink-0">
           <div className="flex items-center gap-2 min-w-0">
@@ -813,7 +819,10 @@ export const BrowserStorageModal: React.FC<BrowserStorageModalProps> = ({
           </div>
         </div>
 
-        <div className="flex-1 overflow-y-auto p-3.5 sm:p-4 space-y-3">
+        <div
+          data-testid="storage-modal-body"
+          className="flex-1 overflow-y-auto p-3.5 sm:p-4 space-y-3"
+        >
           {errorMsg && (
             <div
               role="alert"

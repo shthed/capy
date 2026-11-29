@@ -24,7 +24,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Check out full repository history
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           fetch-depth: 0
           token: ${{ secrets.GITHUB_TOKEN }}
@@ -135,7 +135,7 @@ jobs:
 
       - name: Finalize direct sync, fallback PR, or conflict issue
         if: steps.sync_git.outputs.direct_pushed == 'true' || steps.sync_git.outputs.needs_sync == 'true' || steps.sync_git.outputs.merge_conflict == 'true'
-        uses: actions/github-script@v9
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9
         env:
           DIRECT_PUSHED: ${{ steps.sync_git.outputs.direct_pushed }}
           NEEDS_SYNC: ${{ steps.sync_git.outputs.needs_sync }}

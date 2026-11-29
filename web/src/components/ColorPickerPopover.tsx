@@ -1,5 +1,6 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { Palette, Pipette, Plus, RefreshCw, X } from 'lucide-react';
+import { useFocusTrap } from '../hooks/useFocusTrap';
 import { COLORING_PALETTE_PRESETS, PaletteColor, PalettePreset } from '../types';
 import { NativeBridge } from '../services/NativeBridge';
 
@@ -77,12 +78,15 @@ export const ColorPickerPopover: React.FC<ColorPickerPopoverProps> = ({
   onUpdateColor,
   onApplyPresetPalette,
 }) => {
+  const dialogRef = useRef<HTMLDivElement | null>(null);
   const [activeTab, setActiveTab] = useState<'custom' | 'themes'>('custom');
   const [currentHex, setCurrentHex] = useState<string>(activeColor?.hex || '#EF4444');
   const [hue, setHue] = useState<number>(0);
   const [saturation, setSaturation] = useState<number>(85);
   const [lightness, setLightness] = useState<number>(55);
   const [hexInput, setHexInput] = useState<string>(activeColor?.hex || '#EF4444');
+
+  useFocusTrap(dialogRef, { isOpen });
 
   // Sync when activeColor changes or dialog opens
   useEffect(() => {
@@ -152,7 +156,13 @@ export const ColorPickerPopover: React.FC<ColorPickerPopoverProps> = ({
       onClick={onClose}
     >
       <div
-        className="w-full max-w-sm max-h-[calc(100dvh-1.5rem)] flex flex-col rounded-2xl bg-slate-900 border border-slate-700/80 shadow-2xl overflow-hidden animate-in zoom-in-95 duration-150 text-slate-200 select-none"
+        ref={dialogRef}
+        role="dialog"
+        aria-modal="true"
+        aria-label="Color picker"
+        tabIndex={-1}
+        data-testid="color-picker-popover"
+        className="w-full max-w-sm max-h-[calc(100dvh-1.5rem)] flex flex-col rounded-2xl bg-slate-900 border border-slate-700/80 shadow-2xl overflow-hidden animate-in zoom-in-95 duration-150 text-slate-200 select-none outline-none"
         onClick={(e) => e.stopPropagation()}
       >
         {/* Header with Tabs */}

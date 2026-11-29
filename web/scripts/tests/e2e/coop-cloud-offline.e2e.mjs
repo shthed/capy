@@ -1,5 +1,5 @@
 /**
- * [E2E 08-12] Share links/Co-op/Drive CRDT/Saves export, custom photo upload & offline PWA, BF-2/BF-6 recovery, Controls & Daily Puzzle/Stats.
+ * [E2E 08-12] Share links/BroadcastChannel Co-op CRDT/Saves export, custom photo upload & offline PWA, BF-2/BF-6 recovery, Controls & Daily Puzzle/Stats.
  */
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -7,10 +7,14 @@ import os from 'node:os';
 import path from 'node:path';
 import {
   createBootedContext,
+  createSyntheticPngBuffer,
   getSettingsBtn,
+  getStableBoundingBox,
+  hostCoopRoom,
+  joinCoopRoom,
   tapCanvasGrid,
-  waitForAnimationFrames,
   waitForPuzzleLoaded,
+  withContext,
 } from './helpers.mjs';
 
 export async function runCoopCloudOfflineE2e(ctx) {
@@ -29,12 +33,12 @@ export async function runCoopCloudOfflineE2e(ctx) {
     : { context: ctx.context, page: ctx.page };
   const settingsBtn = getSettingsBtn(page);
   try {
-    logE2eStart('Verifying < 2 KB Share Link (#s=), 2-peer BroadcastChannel Co-op, Google Drive CRDT sync, Saves views & .capy v2 export...');
+    logE2eStart('Verifying < 2 KB Share Link (#s=), 2-peer BroadcastChannel Co-op CRDT sync, Saves views & .capy v2 export...');
     await page.evaluate(() => localStorage.setItem('capy_dev_cloud_coop_ui', '1'));
     await page.reload({ waitUntil: 'domcontentloaded' });
     await waitForPuzzleLoaded(page);
     {
-      await page.locator('button[title="Settings and Menu"]').click();
+      await page.getByTestId('topbar-settings-btn').click();
       await page.getByTestId('settings-tab-about').click();
       await page.getByTestId('stat-coop-regions').waitFor({ state: 'visible', timeout: 3000 });
       assert.equal(
@@ -93,48 +97,32 @@ export async function runCoopCloudOfflineE2e(ctx) {
     assert.equal(sharedUrl.length < 2048, true);
 
     // Verify isolated browser context restores #s=<token> progress
-    const ctxIsolated = await browser.newContext({ viewport: { width: 1280, height: 860 } });
-    const pageRecipient = await ctxIsolated.newPage();
-    attachErrorListeners(pageRecipient, 'recipient');
-    await pageRecipient.goto(sharedUrl, { waitUntil: 'domcontentloaded' });
-    await waitForPuzzleLoaded(pageRecipient);
-    await pageRecipient.waitForFunction(
-      (expectedLen) =>
-        (JSON.parse(localStorage.getItem('capy_active_session_v8') || '{}').filledRegionIds || []).length === expectedLen,
-      paintedIdsOnA.length,
-      { timeout: 5000 }
-    );
-    const recipientIds = await pageRecipient.evaluate(() => {
-      const active = JSON.parse(localStorage.getItem('capy_active_session_v8') || '{}');
-      return active.filledRegionIds || [];
+    await withContext(browser, { viewport: { width: 1280, height: 860 } }, async (ctxIsolated) => {
+      const pageRecipient = await ctxIsolated.newPage();
+      attachErrorListeners(pageRecipient, 'recipient');
+      await pageRecipient.goto(sharedUrl, { waitUntil: 'domcontentloaded' });
+      await waitForPuzzleLoaded(pageRecipient);
+      await pageRecipient.waitForFunction(
+        (expectedLen) =>
+          (JSON.parse(localStorage.getItem('capy_active_session_v8') || '{}').filledRegionIds || []).length === expectedLen,
+        paintedIdsOnA.length,
+        { timeout: 5000 }
+      );
+      const recipientIds = await pageRecipient.evaluate(() => {
+        const active = JSON.parse(localStorage.getItem('capy_active_session_v8') || '{}');
+        return active.filledRegionIds || [];
+      });
+      assert.deepEqual([...recipientIds].sort((a, b) => a - b), [...paintedIdsOnA].sort((a, b) => a - b));
     });
-    assert.deepEqual([...recipientIds].sort((a, b) => a - b), [...paintedIdsOnA].sort((a, b) => a - b));
-    await ctxIsolated.close();
 
     // Host Co-op room on Page A and join from Page B in same context
-    await page.getByTestId('host-coop-room-btn').click();
-    await page.getByTestId('active-coop-room-code').waitFor({ state: 'visible', timeout: 5000 });
-    const roomBadgeText = await page.getByTestId('active-coop-room-code').innerText();
-    const roomCode = roomBadgeText.match(/Room\s+([A-Z0-9]{6})/)[1];
-    await page.keyboard.press('Escape');
-    await page.getByTestId('active-coop-room-code').waitFor({ state: 'hidden', timeout: 3000 });
+    const roomCode = await hostCoopRoom(page, { openCoopMenu: false });
 
     const pageB = await context.newPage();
     attachErrorListeners(pageB, 'pageB');
     await pageB.goto(`${BASE_URL}/?coop=1`, { waitUntil: 'domcontentloaded' });
     await waitForPuzzleLoaded(pageB);
-    await pageB.getByTestId('topbar-coop-btn').click();
-    await pageB.getByTestId('join-coop-room-input').waitFor({ state: 'visible', timeout: 3000 });
-    await pageB.getByTestId('join-coop-room-input').fill(roomCode);
-    await pageB.getByTestId('join-coop-room-btn').click();
-    await pageB.waitForFunction(
-      () => document.querySelector('[data-testid="active-coop-room-code"]')?.textContent?.includes('2 online'),
-      undefined,
-      { timeout: 5000 }
-    );
-    assert.equal((await pageB.getByTestId('active-coop-room-code').innerText()).includes('2 online'), true);
-    await pageB.keyboard.press('Escape');
-    await pageB.getByTestId('active-coop-room-code').waitFor({ state: 'hidden', timeout: 3000 });
+    await joinCoopRoom(pageB, roomCode);
 
     await tapCanvasGrid(page, 0.56, 8, 40);
     const filledAfterTapA = Number(
@@ -272,6 +260,20 @@ export async function runCoopCloudOfflineE2e(ctx) {
       paintedAfterUndoB,
       paintedAfterUndoA,
       'BF-1: Undoing a Free Colour repaint on Page A must broadcast restored color to Co-op peer Page B'
+    );
+
+    // Undo moves/zooms the viewport to focus on the undone region; reset back to 1x before the 1x quadrant burst
+    await page.keyboard.press('0');
+    await page.waitForFunction(
+      () => {
+        const active = JSON.parse(localStorage.getItem('capy_active_session_v8') || '{}');
+        const zoom = active.zoomScale ?? 1;
+        const panX = active.panOffsetX ?? 0;
+        const panY = active.panOffsetY ?? 0;
+        return !document.querySelector('[data-testid="reset-view-btn"]') && Math.abs(zoom - 1) < 0.02 && Math.hypot(panX, panY) < 2;
+      },
+      undefined,
+      { timeout: 3000 }
     );
 
     // C8-1 regression (Free Colour Mode): rapid synchronous same-frame clicks must not drop strokes or desync Co-op peer
@@ -505,6 +507,24 @@ export async function runCoopCloudOfflineE2e(ctx) {
     );
     await page.evaluate(() => localStorage.removeItem('capy_saves_view_mode'));
 
+    const preExportState = await page.evaluate(() => {
+      const active = JSON.parse(localStorage.getItem('capy_active_session_v8') || '{}');
+      const snaps = JSON.parse(localStorage.getItem('capy_snapshots_v8') || '[]');
+      const snap = snaps.find((s) => s.id === active.activeSnapshotId);
+      const ids = Array.isArray(snap?.filledRegionIds)
+        ? [...snap.filledRegionIds].sort((a, b) => a - b)
+        : [];
+      return {
+        activeSnapId: active.activeSnapshotId || null,
+        expectedFilledCount: snap?.filledCount || 0,
+        expectedFilledIds: ids,
+      };
+    });
+    assert.ok(
+      preExportState.activeSnapId && preExportState.expectedFilledCount >= 1,
+      `Expected >= 1 filled region before .capy v2 export roundtrip, got ${JSON.stringify(preExportState)}`
+    );
+
     const downloadPromise = page.waitForEvent('download', { timeout: 10000 });
     await page.locator('[data-testid="export-all-saves-btn"]').click();
     const download = await downloadPromise;
@@ -515,46 +535,127 @@ export async function runCoopCloudOfflineE2e(ctx) {
     assert.equal(exportedBuf[4], 0x02, 'Version byte 0x02');
     fs.rmSync(exportedPath, { force: true });
 
-    await page.keyboard.press('Escape');
-    await page.getByTestId('settings-modal-close').waitFor({ state: 'hidden', timeout: 3000 });
-    logE2ePass('#s=<token> share link, 2-peer real-time Co-op, Saves view modes, and .capy v2 export verified.');
+    // Valid .capy v2 UI re-import roundtrip: reset progress to 0 -> import exportedBuf -> verify restored progress
+    await page.getByTestId('reset-progress-btn').waitFor({ state: 'visible', timeout: 3000 });
+    await page.getByTestId('reset-progress-btn').click();
+    await page.waitForFunction(
+      (snapId) => {
+        const count = Number(
+          document.querySelector('[data-testid="topbar-saves-btn"]')?.getAttribute('data-filled-count')
+        );
+        const snaps = JSON.parse(localStorage.getItem('capy_snapshots_v8') || '[]');
+        const snap = snaps.find((s) => s.id === snapId);
+        return count === 0 && (snap?.filledCount || 0) === 0;
+      },
+      preExportState.activeSnapId,
+      { timeout: 5000 }
+    );
+
+    // Re-open Settings -> Saves tab (reset-progress-btn closes SettingsModal)
+    if (!(await page.getByTestId('saves-list-section').isVisible())) {
+      await page.getByTestId('topbar-saves-btn').click();
+      await page.getByTestId('saves-list-section').waitFor({ state: 'visible', timeout: 5000 });
+    }
+
+    await page.locator('input[type="file"][accept*=".capy"]').setInputFiles({
+      name: 'roundtrip_backup.capy',
+      mimeType: 'application/octet-stream',
+      buffer: exportedBuf,
+    });
+    await page.getByTestId('saves-import-notice').waitFor({ state: 'visible', timeout: 8000 });
+    assert.equal(
+      await page.getByTestId('saves-import-notice').getAttribute('role'),
+      'status',
+      'Valid .capy v2 import must render role="status" notice (not alert)'
+    );
+    await page.waitForFunction(
+      ({ snapId, expectedCount }) => {
+        const snaps = JSON.parse(localStorage.getItem('capy_snapshots_v8') || '[]');
+        const snap = snaps.find((s) => s.id === snapId);
+        return (
+          snap &&
+          snap.filledCount === expectedCount &&
+          Array.isArray(snap.filledRegionIds) &&
+          snap.filledRegionIds.length === expectedCount
+        );
+      },
+      { snapId: preExportState.activeSnapId, expectedCount: preExportState.expectedFilledCount },
+      { timeout: 5000 }
+    );
+    const restoredSnapCheck = await page.evaluate((snapId) => {
+      const snaps = JSON.parse(localStorage.getItem('capy_snapshots_v8') || '[]');
+      const snap = snaps.find((s) => s.id === snapId);
+      return {
+        filledCount: snap?.filledCount || 0,
+        sortedIds: Array.isArray(snap?.filledRegionIds)
+          ? [...snap.filledRegionIds].sort((a, b) => a - b)
+          : [],
+        otherSnapId: snaps.find((s) => s.id !== snapId)?.id || null,
+      };
+    }, preExportState.activeSnapId);
+    assert.equal(
+      restoredSnapCheck.filledCount,
+      preExportState.expectedFilledCount,
+      'Re-imported .capy v2 snapshot must restore exact filledCount'
+    );
+    assert.deepEqual(
+      restoredSnapCheck.sortedIds,
+      preExportState.expectedFilledIds,
+      'Re-imported .capy v2 snapshot must restore exact filledRegionIds'
+    );
+
+    // Load another save and switch back to the restored snapshot via UI to confirm live canvas progress hydrates
+    if (restoredSnapCheck.otherSnapId) {
+      await page.getByTestId(`save-card-${restoredSnapCheck.otherSnapId}`).click();
+      await page.getByTestId('save-action-load').click();
+      await page.getByTestId('settings-modal-close').waitFor({ state: 'hidden', timeout: 5000 });
+      await waitForPuzzleLoaded(page);
+      await page.getByTestId('topbar-saves-btn').click();
+      await page.getByTestId(`save-card-${preExportState.activeSnapId}`).waitFor({ state: 'visible', timeout: 5000 });
+      await page.getByTestId(`save-card-${preExportState.activeSnapId}`).click();
+      await page.getByTestId('save-action-load').click();
+      await page.getByTestId('settings-modal-close').waitFor({ state: 'hidden', timeout: 5000 });
+      await waitForPuzzleLoaded(page);
+      await page.waitForFunction(
+        (expectedCount) =>
+          Number(document.querySelector('[data-testid="topbar-saves-btn"]')?.getAttribute('data-filled-count')) ===
+          expectedCount,
+        preExportState.expectedFilledCount,
+        { timeout: 5000 }
+      );
+      assert.equal(
+        Number(await page.getByTestId('topbar-saves-btn').getAttribute('data-filled-count')),
+        preExportState.expectedFilledCount,
+        'Loading re-imported snapshot must restore live topbar data-filled-count'
+      );
+    } else {
+      await page.keyboard.press('Escape');
+      await page.getByTestId('settings-modal-close').waitFor({ state: 'hidden', timeout: 3000 });
+    }
+    logE2ePass('#s=<token> share link, 2-peer real-time Co-op, Saves view modes, and .capy v2 export/re-import roundtrip verified.');
 
     // -------------------------------------------------------------------------
-    // 9. Custom Photo Upload (STORE_IMAGES), 100% Offline PWA Reload & Completed Replay
+    // 9. Custom Photo Upload (STORE_IMAGES), Organic Completion, 100% Offline PWA Reload & Completed Replay
     // -------------------------------------------------------------------------
-    logE2eStart('Verifying custom photo STORE_IMAGES upload, 100% offline PWA reload & post-completion Replay viewport invariance...');
-    const pngBytes = await page.evaluate(async () => {
-      const c = document.createElement('canvas');
-      c.width = 480;
-      c.height = 360;
-      const ctx = c.getContext('2d');
-      const cols = ['#ef4444', '#3b82f6', '#22c55e', '#f59e0b'];
-      for (let i = 0; i < 4; i++) {
-        ctx.fillStyle = cols[i];
-        ctx.fillRect((i % 2) * 240, Math.floor(i / 2) * 180, 240, 180);
-      }
-      const blob = await new Promise((r) => c.toBlob(r, 'image/png'));
-      return Array.from(new Uint8Array(await blob.arrayBuffer()));
-    });
-    const tmpUploadPath = path.join(os.tmpdir(), `capy_test_upload_${process.pid}.png`);
-    fs.writeFileSync(tmpUploadPath, Buffer.from(pngBytes));
+    logE2eStart('Verifying custom photo STORE_IMAGES upload, organic 4-quadrant completion & auto-advance, 100% offline PWA reload & post-completion Replay viewport invariance...');
+    const pngBuffer = createSyntheticPngBuffer(480, 360, { compressionLevel: 6 });
     const snapIdBeforeUpload = await page.evaluate(
       () => JSON.parse(localStorage.getItem('capy_active_session_v8') || '{}').activeSnapshotId || null
     );
-    try {
-      await page.locator('input[type="file"][accept="image/*"]').setInputFiles(tmpUploadPath);
-      await page.waitForFunction(
-        (prevId) => {
-          const active = JSON.parse(localStorage.getItem('capy_active_session_v8') || '{}');
-          return Boolean(active.activeSnapshotId && active.activeSnapshotId !== prevId);
-        },
-        snapIdBeforeUpload,
-        { timeout: 15000 }
-      );
-      await waitForPuzzleLoaded(page);
-    } finally {
-      fs.rmSync(tmpUploadPath, { force: true });
-    }
+    await page.locator('input[type="file"][accept="image/*"]').setInputFiles({
+      name: 'capy_test_upload.png',
+      mimeType: 'image/png',
+      buffer: pngBuffer,
+    });
+    await page.waitForFunction(
+      (prevId) => {
+        const active = JSON.parse(localStorage.getItem('capy_active_session_v8') || '{}');
+        return Boolean(active.activeSnapshotId && active.activeSnapshotId !== prevId);
+      },
+      snapIdBeforeUpload,
+      { timeout: 15000 }
+    );
+    await waitForPuzzleLoaded(page);
 
     const uploadCheck = await page.evaluate(async () => {
       const snaps = JSON.parse(localStorage.getItem('capy_snapshots_v8') || '[]');
@@ -565,7 +666,7 @@ export async function runCoopCloudOfflineE2e(ctx) {
     assert.equal(uploadCheck.kind, 'blob');
     assert.equal(uploadCheck.fileSizeBytes < 120_000, true);
 
-    // Ensure Service Worker is active and controlling this isolated context before zooming & offline reload
+    // Ensure Service Worker is active and controlling this isolated context before organic completion & offline reload
     await page.evaluate(async () => {
       if ('serviceWorker' in navigator) {
         await navigator.serviceWorker.ready;
@@ -577,7 +678,145 @@ export async function runCoopCloudOfflineE2e(ctx) {
       await waitForPuzzleLoaded(page);
     }
 
-    // Zoom in on the custom puzzle, mark all regions completed, and verify offline reload + post-completion Replay preserves viewport without zooming out
+    // Organic 4-quadrant puzzle completion & color auto-advance via real canvas clicks at region centroids
+    const prevPuzzlesCompleted = await page.evaluate(
+      () => Number(JSON.parse(localStorage.getItem('capy_player_stats_v1') || '{}').puzzlesCompleted || 0)
+    );
+    const uploadedPuzzleMeta = await page.evaluate(async (snapId) => {
+      const puzzle = await window.capyStorage.loadPuzzleData(snapId);
+      return {
+        width: puzzle?.width || 0,
+        height: puzzle?.height || 0,
+        regions: (puzzle?.regions || []).map((r) => ({
+          id: r.id,
+          colorId: r.colorId,
+          centroidX: r.centroidX,
+          centroidY: r.centroidY,
+        })),
+      };
+    }, uploadCheck.id);
+    const distinctColors = new Set(uploadedPuzzleMeta.regions.map((r) => r.colorId));
+    assert.ok(
+      uploadedPuzzleMeta.regions.length >= 2 && distinctColors.size >= 2,
+      `Expected uploaded 4-quadrant PNG to segment into >= 2 colors/regions, got ${uploadedPuzzleMeta.regions.length} regions / ${distinctColors.size} colors`
+    );
+
+    const uploadCanvasBox = await getStableBoundingBox(page.locator('canvas'));
+    assert.ok(uploadCanvasBox, 'Expected stable canvas bounding box for organic completion');
+    const baseScale =
+      Math.min(
+        uploadCanvasBox.width / uploadedPuzzleMeta.width,
+        uploadCanvasBox.height / uploadedPuzzleMeta.height
+      ) * 0.92;
+    const baseOffsetX = (uploadCanvasBox.width - uploadedPuzzleMeta.width * baseScale) / 2;
+    const baseOffsetY = (uploadCanvasBox.height - uploadedPuzzleMeta.height * baseScale) / 2;
+
+    const readActiveColorState = async () => {
+      return page.evaluate(() => {
+        const active = JSON.parse(localStorage.getItem('capy_active_session_v8') || '{}');
+        const pressed = document.querySelector('button[data-testid^="palette-swatch-"][aria-pressed="true"]');
+        return {
+          colorId: typeof active.activeColorId === 'number' ? active.activeColorId : null,
+          swatchTestId: pressed?.getAttribute('data-testid') || null,
+        };
+      });
+    };
+
+    const initialActiveState = await readActiveColorState();
+    const initialActiveColorId = initialActiveState.colorId;
+    const initialSwatchTestId = initialActiveState.swatchTestId;
+    assert.ok(
+      initialActiveColorId !== null && initialSwatchTestId !== null,
+      `Expected initially active colorId & swatch before organic completion (got ${JSON.stringify(initialActiveState)})`
+    );
+    let observedAutoAdvance = false;
+    const regionsByColor = new Map();
+    for (const r of uploadedPuzzleMeta.regions) {
+      if (!regionsByColor.has(r.colorId)) regionsByColor.set(r.colorId, []);
+      regionsByColor.get(r.colorId).push(r);
+    }
+
+    // Complete each color group following the auto-advanced active swatch
+    let guardSteps = 0;
+    while (guardSteps < distinctColors.size + 4) {
+      guardSteps += 1;
+      const filledSet = new Set(
+        await page.evaluate(
+          () => JSON.parse(localStorage.getItem('capy_active_session_v8') || '{}').filledRegionIds || []
+        )
+      );
+      if (filledSet.size >= uploadedPuzzleMeta.regions.length) break;
+
+      const curActive = await readActiveColorState();
+      let targetColorId = curActive.colorId;
+      if (
+        targetColorId === null ||
+        !(regionsByColor.get(targetColorId) || []).some((r) => !filledSet.has(r.id))
+      ) {
+        const fallbackRegion = uploadedPuzzleMeta.regions.find((r) => !filledSet.has(r.id));
+        if (!fallbackRegion) break;
+        targetColorId = fallbackRegion.colorId;
+      }
+
+      const pendingForColor = (regionsByColor.get(targetColorId) || []).filter((r) => !filledSet.has(r.id));
+      for (const region of pendingForColor) {
+        const clickX = uploadCanvasBox.x + baseOffsetX + region.centroidX * baseScale;
+        const clickY = uploadCanvasBox.y + baseOffsetY + region.centroidY * baseScale;
+        await page.mouse.click(clickX, clickY);
+        await page.waitForFunction(
+          (rid) => {
+            const ids = JSON.parse(localStorage.getItem('capy_active_session_v8') || '{}').filledRegionIds || [];
+            return ids.includes(rid);
+          },
+          region.id,
+          { timeout: 4000 }
+        );
+      }
+
+      const afterGroupFilledCount = await page.evaluate(
+        () => (JSON.parse(localStorage.getItem('capy_active_session_v8') || '{}').filledRegionIds || []).length
+      );
+      if (targetColorId === initialActiveColorId && afterGroupFilledCount < uploadedPuzzleMeta.regions.length) {
+        await page.waitForFunction(
+          (prevTid) => {
+            const pressed = document.querySelector('button[data-testid^="palette-swatch-"][aria-pressed="true"]');
+            const tid = pressed?.getAttribute('data-testid') || '';
+            return tid.startsWith('palette-swatch-') && tid !== prevTid;
+          },
+          initialSwatchTestId,
+          { timeout: 3000 }
+        );
+        const nextActive = await readActiveColorState();
+        assert.ok(
+          nextActive.swatchTestId !== null &&
+            nextActive.swatchTestId !== initialSwatchTestId &&
+            nextActive.colorId !== initialActiveColorId,
+          `Completing color #${initialActiveColorId} must auto-advance active swatch (got ${JSON.stringify(nextActive)})`
+        );
+        observedAutoAdvance = true;
+      }
+    }
+    assert.equal(observedAutoAdvance, true, 'Must observe automatic swatch advance after completing first color group');
+
+    // Verify organic completion side effects: puzzlesCompleted +1, PaletteDock hides, auto-Replay starts, replay-btn surfaces after exit
+    await page.waitForFunction(
+      (expectedCompleted) =>
+        Number(JSON.parse(localStorage.getItem('capy_player_stats_v1') || '{}').puzzlesCompleted || 0) ===
+        expectedCompleted,
+      prevPuzzlesCompleted + 1,
+      { timeout: 5000 }
+    );
+    assert.equal(
+      await page.getByTestId('palette-dock').count(),
+      0,
+      'PaletteDock must hide once all regions are organically completed'
+    );
+    await page.getByTestId('replay-controls-window').waitFor({ state: 'visible', timeout: 5000 });
+    await page.getByTestId('replay-exit-btn').click();
+    await page.getByTestId('replay-controls-window').waitFor({ state: 'hidden', timeout: 3000 });
+    await page.getByTestId('replay-btn').waitFor({ state: 'visible', timeout: 5000 });
+
+    // Zoom in on the organically completed puzzle and verify offline reload + post-completion Replay preserves viewport without zooming out
     const zoomInUpload = await page.waitForSelector('[data-testid="zoom-in-btn"]');
     await zoomInUpload.click();
     await zoomInUpload.click();
@@ -591,17 +830,11 @@ export async function runCoopCloudOfflineE2e(ctx) {
     const preReplayCompletedView = await page.evaluate((snapId) => {
       const snaps = JSON.parse(localStorage.getItem('capy_snapshots_v8') || '[]');
       const snap = snaps.find((s) => s.id === snapId);
-      const total = snap?.totalCount || 4;
-      const allIds = Array.from({ length: total }, (_, i) => i + 1);
       const active = JSON.parse(localStorage.getItem('capy_active_session_v8') || '{}');
-      active.filledRegionIds = allIds;
       active.panOffsetX = 110;
       active.panOffsetY = 85;
       localStorage.setItem('capy_active_session_v8', JSON.stringify(active));
       if (snap) {
-        snap.filledRegionIds = allIds;
-        snap.filledCount = allIds.length;
-        snap.totalCount = allIds.length;
         snap.zoomScale = active.zoomScale;
         snap.panOffsetX = 110;
         snap.panOffsetY = 85;
@@ -705,7 +938,15 @@ export async function runCoopCloudOfflineE2e(ctx) {
           { id: 99, hex: '#00ffff', isLight: true, argb: 0xff00ffff, r: 0, g: 255, b: 255 },
         ];
         snap.isFreeColor = true;
+        // Stage 9 completed all 4 regions; keep partial progress (2/4) so regenerating the preserved blob renders PaletteDock
+        snap.filledRegionIds = [1, 2];
+        snap.filledCount = 2;
         localStorage.setItem('capy_snapshots_v8', JSON.stringify(snaps));
+      }
+      const active = JSON.parse(localStorage.getItem('capy_active_session_v8') || '{}');
+      if (active.activeSnapshotId === snapId) {
+        active.filledRegionIds = [1, 2];
+        localStorage.setItem('capy_active_session_v8', JSON.stringify(active));
       }
       // Evict only the puzzle data entry in IndexedDB (keeping the image blob in the 'images' store)
       return await new Promise((resolve) => {
@@ -768,7 +1009,7 @@ export async function runCoopCloudOfflineE2e(ctx) {
     // 11. Controls Settings (Zoom Sensitivity, Magnetic Zoom Stops, Sound) & topbar-zoom-badge Removal
     // ------------------------------------------------------------------
     logE2eStart('Verifying Controls settings persistence (zoom sensitivity, magnetic stops, sound) & topbar-zoom-badge removal...');
-    await page.locator('button[title="Settings and Menu"]').click();
+    await page.getByTestId('topbar-settings-btn').click();
     await page.getByTestId('settings-tab-settings').click();
 
     const zoomSensSlider = page.getByTestId('setting-zoom-sensitivity');
@@ -832,7 +1073,7 @@ export async function runCoopCloudOfflineE2e(ctx) {
     await page.reload({ waitUntil: 'load' });
     await waitForPuzzleLoaded(page);
 
-    await page.locator('button[title="Settings and Menu"]').click();
+    await page.getByTestId('topbar-settings-btn').click();
     await page.getByTestId('settings-tab-create').click();
     const snailCard = page.getByTestId('gallery-card-snail_guitar');
     await snailCard.waitFor({ state: 'visible', timeout: 5000 });
@@ -877,7 +1118,7 @@ export async function runCoopCloudOfflineE2e(ctx) {
     await page.getByTestId('reset-view-btn').waitFor({ state: 'visible', timeout: 3000 });
 
     // 10a. Daily Featured Puzzle hero card at top of Create tab + one-tap Play Daily launch
-    await page.locator('button[title="Settings and Menu"]').click();
+    await page.getByTestId('topbar-settings-btn').click();
     await page.getByTestId('settings-tab-create').click();
 
     const dailyCard = page.getByTestId('daily-puzzle-card');
@@ -943,7 +1184,7 @@ export async function runCoopCloudOfflineE2e(ctx) {
     );
 
     // 10b. Reduced Motion toggle persistence in capy_user_settings_v8
-    await page.locator('button[title="Settings and Menu"]').click();
+    await page.getByTestId('topbar-settings-btn').click();
     await page.getByTestId('settings-tab-settings').click();
     const reducedMotionToggle = page.getByTestId('setting-reduced-motion');
     await reducedMotionToggle.waitFor({ state: 'visible', timeout: 5000 });
@@ -960,7 +1201,7 @@ export async function runCoopCloudOfflineE2e(ctx) {
     await page.keyboard.press('Escape');
     await page.getByTestId('settings-modal-close').waitFor({ state: 'hidden', timeout: 3000 });
 
-    // 10c. Keyboard shortcuts: '1' / '2' swatch select, input-focus guard, '+' zoom, ArrowRight/ArrowLeft pan, '0' reset
+    // 10c. Keyboard shortcuts: '1'/'2' swatches, H/F/P gameplay shortcuts, input-focus & modifier/repeat guards, '+' zoom, Arrow/WASD pan, '0' reset
     await page.keyboard.press('1');
     await page.waitForFunction(
       () => document.querySelector('[data-testid="palette-swatch-1"]')?.getAttribute('aria-pressed') === 'true',
@@ -973,45 +1214,191 @@ export async function runCoopCloudOfflineE2e(ctx) {
       'Expected keyboard "1" to select swatch #1'
     );
 
-    // Verify typing '2' inside Gallery search <input> does NOT change selected swatch
-    await page.locator('button[title="Settings and Menu"]').click();
-    await page.getByTestId('settings-tab-create').click();
-    const gallerySearchInput = page.getByTestId('gallery-search-input');
-    await gallerySearchInput.waitFor({ state: 'visible', timeout: 5000 });
-    await gallerySearchInput.focus();
-    await page.keyboard.type('2');
-    await page.waitForFunction(
-      () => document.querySelector('[data-testid="gallery-search-input"]')?.value === '2',
-      undefined,
-      { timeout: 3000 }
-    );
-    await gallerySearchInput.fill('');
-    await page.keyboard.press('Escape');
-    await page.getByTestId('settings-modal-close').waitFor({ state: 'hidden', timeout: 3000 });
+    // Install temporary requestFullscreen spy returning a rejected DOMException to prove F dispatch & safe fallback
+    await page.evaluate(() => {
+      window.__capyFullscreenCalls = 0;
+      window.__capyOrigReqFsDesc = Object.getOwnPropertyDescriptor(
+        document.documentElement,
+        'requestFullscreen'
+      );
+      document.documentElement.requestFullscreen = () => {
+        window.__capyFullscreenCalls = (window.__capyFullscreenCalls || 0) + 1;
+        return Promise.reject(new DOMException('denied', 'NotAllowedError'));
+      };
+    });
 
-    assert.equal(
-      await page.getByTestId('palette-swatch-1').getAttribute('aria-pressed'),
-      'true',
-      'Typing "2" inside gallery-search-input must NOT hijack active swatch #1'
-    );
-    assert.equal(
-      await page.getByTestId('palette-swatch-2').getAttribute('aria-pressed'),
-      'false',
-      'Swatch #2 must remain unselected after typing "2" in gallery-search-input'
-    );
+    try {
+      // Verify typing '2hfp' inside Gallery search <input> does NOT trigger swatch, Hint, Fullscreen, or Preview shortcuts
+      await page.getByTestId('topbar-settings-btn').click();
+      await page.getByTestId('settings-tab-create').click();
+      const gallerySearchInput = page.getByTestId('gallery-search-input');
+      await gallerySearchInput.waitFor({ state: 'visible', timeout: 5000 });
+      await gallerySearchInput.focus();
+      await page.keyboard.type('2hfp');
+      await page.waitForFunction(
+        () => document.querySelector('[data-testid="gallery-search-input"]')?.value === '2hfp',
+        undefined,
+        { timeout: 3000 }
+      );
+      await gallerySearchInput.fill('');
+      await page.keyboard.press('Escape');
+      await page.getByTestId('settings-modal-close').waitFor({ state: 'hidden', timeout: 3000 });
 
-    // Active canvas keyboard '2' selects swatch #2
-    await page.keyboard.press('2');
-    await page.waitForFunction(
-      () => document.querySelector('[data-testid="palette-swatch-2"]')?.getAttribute('aria-pressed') === 'true',
-      undefined,
-      { timeout: 3000 }
-    );
-    assert.equal(
-      await page.getByTestId('palette-swatch-2').getAttribute('aria-pressed'),
-      'true',
-      'Expected keyboard "2" on active canvas to select swatch #2'
-    );
+      assert.equal(
+        await page.getByTestId('palette-swatch-1').getAttribute('aria-pressed'),
+        'true',
+        'Typing "2hfp" inside gallery-search-input must NOT hijack active swatch #1'
+      );
+      assert.equal(
+        await page.getByTestId('palette-swatch-2').getAttribute('aria-pressed'),
+        'false',
+        'Swatch #2 must remain unselected after typing "2hfp" in gallery-search-input'
+      );
+      assert.equal(
+        await page.getByTestId('topbar-preview-btn').getAttribute('aria-label'),
+        'Show Original Preview',
+        'Typing "p" inside gallery-search-input must NOT toggle original preview mode'
+      );
+      assert.equal(
+        await page.getByTestId('puzzle-canvas').getAttribute('data-hint-region-id'),
+        null,
+        'Typing "h" inside gallery-search-input must NOT activate a hint region'
+      );
+      assert.equal(
+        await page.evaluate(() => window.__capyFullscreenCalls || 0),
+        0,
+        'Typing "f" inside gallery-search-input must NOT invoke requestFullscreen'
+      );
+
+      // Synthetic modifier chords (Ctrl+F, Meta+P, Alt+H, Ctrl+H) and key-repeat events must be suppressed
+      await page.evaluate(() => {
+        const suppressedEvents = [
+          { key: 'f', ctrlKey: true },
+          { key: 'p', metaKey: true },
+          { key: 'h', altKey: true },
+          { key: 'h', ctrlKey: true },
+          { key: 'h', repeat: true },
+          { key: 'f', repeat: true },
+          { key: 'p', repeat: true },
+        ];
+        for (const init of suppressedEvents) {
+          window.dispatchEvent(new KeyboardEvent('keydown', { bubbles: true, cancelable: true, ...init }));
+        }
+      });
+      assert.equal(
+        await page.getByTestId('topbar-preview-btn').getAttribute('aria-label'),
+        'Show Original Preview',
+        'Modifier chords and key-repeat "p" must NOT toggle original preview mode'
+      );
+      assert.equal(
+        await page.getByTestId('puzzle-canvas').getAttribute('data-hint-region-id'),
+        null,
+        'Modifier chords and key-repeat "h" must NOT activate a hint region'
+      );
+      assert.equal(
+        await page.evaluate(() => window.__capyFullscreenCalls || 0),
+        0,
+        'Modifier chords and key-repeat "f" must NOT invoke requestFullscreen'
+      );
+
+      // 'p' / 'P' toggles original preview mode and cleanly restores puzzle view
+      await page.keyboard.press('p');
+      await page.waitForFunction(
+        () =>
+          document.querySelector('[data-testid="topbar-preview-btn"]')?.getAttribute('aria-label') ===
+          'Return to Puzzle',
+        undefined,
+        { timeout: 3000 }
+      );
+      assert.equal(
+        await page.getByTestId('topbar-preview-btn').getAttribute('aria-label'),
+        'Return to Puzzle',
+        'Expected keyboard "p" to enter Original Preview mode'
+      );
+      await page.keyboard.press('P');
+      await page.waitForFunction(
+        () =>
+          document.querySelector('[data-testid="topbar-preview-btn"]')?.getAttribute('aria-label') ===
+          'Show Original Preview',
+        undefined,
+        { timeout: 3000 }
+      );
+      assert.equal(
+        await page.getByTestId('topbar-preview-btn').getAttribute('aria-label'),
+        'Show Original Preview',
+        'Expected keyboard "P" to restore Puzzle view'
+      );
+
+      // 'h' triggers hint highlight, swatch '2' clears it, and 'H' triggers a new hint highlight
+      await page.keyboard.press('h');
+      await page.waitForFunction(
+        () => /^\d+$/.test(document.querySelector('[data-testid="puzzle-canvas"]')?.getAttribute('data-hint-region-id') || ''),
+        undefined,
+        { timeout: 3000 }
+      );
+      const hintAfterLowerH = await page.getByTestId('puzzle-canvas').getAttribute('data-hint-region-id');
+      assert.match(
+        hintAfterLowerH || '',
+        /^\d+$/,
+        `Expected keyboard "h" to set numeric data-hint-region-id, got "${hintAfterLowerH}"`
+      );
+
+      // Active canvas keyboard '2' selects swatch #2 and clears prior hint highlight
+      await page.keyboard.press('2');
+      await page.waitForFunction(
+        () =>
+          document.querySelector('[data-testid="palette-swatch-2"]')?.getAttribute('aria-pressed') === 'true' &&
+          document.querySelector('[data-testid="puzzle-canvas"]')?.getAttribute('data-hint-region-id') === null,
+        undefined,
+        { timeout: 3000 }
+      );
+      assert.equal(
+        await page.getByTestId('palette-swatch-2').getAttribute('aria-pressed'),
+        'true',
+        'Expected keyboard "2" on active canvas to select swatch #2'
+      );
+      assert.equal(
+        await page.getByTestId('puzzle-canvas').getAttribute('data-hint-region-id'),
+        null,
+        'Selecting swatch #2 must clear the previous hint highlight'
+      );
+
+      await page.keyboard.press('H');
+      await page.waitForFunction(
+        () => /^\d+$/.test(document.querySelector('[data-testid="puzzle-canvas"]')?.getAttribute('data-hint-region-id') || ''),
+        undefined,
+        { timeout: 3000 }
+      );
+      const hintAfterUpperH = await page.getByTestId('puzzle-canvas').getAttribute('data-hint-region-id');
+      assert.match(
+        hintAfterUpperH || '',
+        /^\d+$/,
+        `Expected keyboard "H" to set numeric data-hint-region-id, got "${hintAfterUpperH}"`
+      );
+
+      // 'f' invokes fullscreen toggle safely even when requestFullscreen rejects (zero pageerror)
+      await page.keyboard.press('f');
+      await page.waitForFunction(
+        () => (window.__capyFullscreenCalls || 0) === 1,
+        undefined,
+        { timeout: 3000 }
+      );
+      assert.equal(
+        await page.evaluate(() => window.__capyFullscreenCalls || 0),
+        1,
+        'Expected keyboard "f" to invoke document.documentElement.requestFullscreen once'
+      );
+    } finally {
+      await page.evaluate(() => {
+        if (window.__capyOrigReqFsDesc) {
+          Object.defineProperty(document.documentElement, 'requestFullscreen', window.__capyOrigReqFsDesc);
+        } else {
+          delete document.documentElement.requestFullscreen;
+        }
+        delete window.__capyOrigReqFsDesc;
+        delete window.__capyFullscreenCalls;
+      });
+    }
 
     // '+' zooms in above 1.0x (press twice so there is ample horizontal pan headroom)
     await page.keyboard.press('+');
@@ -1066,6 +1453,103 @@ export async function runCoopCloudOfflineE2e(ctx) {
       `Expected ArrowLeft to pan viewport left (increasing panOffsetX from ${panAfterRight}), got ${panAfterLeft}`
     );
 
+    const panYBefore = await page.evaluate(() => {
+      return JSON.parse(localStorage.getItem('capy_active_session_v8') || '{}').panOffsetY ?? 0;
+    });
+    await page.keyboard.press('ArrowDown');
+    await page.waitForFunction(
+      (prevPanY) => (JSON.parse(localStorage.getItem('capy_active_session_v8') || '{}').panOffsetY ?? 0) < prevPanY,
+      panYBefore,
+      { timeout: 3000 }
+    );
+    const panYAfterDown = await page.evaluate(() => {
+      return JSON.parse(localStorage.getItem('capy_active_session_v8') || '{}').panOffsetY ?? 0;
+    });
+    assert.ok(
+      panYAfterDown < panYBefore,
+      `Expected ArrowDown to decrease panOffsetY from ${panYBefore}, got ${panYAfterDown}`
+    );
+
+    await page.keyboard.press('ArrowUp');
+    await page.waitForFunction(
+      (prevPanY) => (JSON.parse(localStorage.getItem('capy_active_session_v8') || '{}').panOffsetY ?? 0) > prevPanY,
+      panYAfterDown,
+      { timeout: 3000 }
+    );
+    const panYAfterUp = await page.evaluate(() => {
+      return JSON.parse(localStorage.getItem('capy_active_session_v8') || '{}').panOffsetY ?? 0;
+    });
+    assert.ok(
+      panYAfterUp > panYAfterDown,
+      `Expected ArrowUp to increase panOffsetY from ${panYAfterDown}, got ${panYAfterUp}`
+    );
+
+    // WASD panning parity
+    await page.keyboard.press('s');
+    await page.waitForFunction(
+      (prevPanY) => (JSON.parse(localStorage.getItem('capy_active_session_v8') || '{}').panOffsetY ?? 0) < prevPanY,
+      panYAfterUp,
+      { timeout: 3000 }
+    );
+    const panYAfterS = await page.evaluate(() => {
+      return JSON.parse(localStorage.getItem('capy_active_session_v8') || '{}').panOffsetY ?? 0;
+    });
+    assert.ok(panYAfterS < panYAfterUp, `Expected "s" to decrease panOffsetY (${panYAfterUp} -> ${panYAfterS})`);
+
+    await page.keyboard.press('w');
+    await page.waitForFunction(
+      (prevPanY) => (JSON.parse(localStorage.getItem('capy_active_session_v8') || '{}').panOffsetY ?? 0) > prevPanY,
+      panYAfterS,
+      { timeout: 3000 }
+    );
+    const panYAfterW = await page.evaluate(() => {
+      return JSON.parse(localStorage.getItem('capy_active_session_v8') || '{}').panOffsetY ?? 0;
+    });
+    assert.ok(panYAfterW > panYAfterS, `Expected "w" to increase panOffsetY (${panYAfterS} -> ${panYAfterW})`);
+
+    const panXBeforeD = await page.evaluate(() => {
+      return JSON.parse(localStorage.getItem('capy_active_session_v8') || '{}').panOffsetX ?? 0;
+    });
+    await page.keyboard.press('d');
+    await page.waitForFunction(
+      (prevPanX) => (JSON.parse(localStorage.getItem('capy_active_session_v8') || '{}').panOffsetX ?? 0) < prevPanX,
+      panXBeforeD,
+      { timeout: 3000 }
+    );
+    const panXAfterD = await page.evaluate(() => {
+      return JSON.parse(localStorage.getItem('capy_active_session_v8') || '{}').panOffsetX ?? 0;
+    });
+    assert.ok(panXAfterD < panXBeforeD, `Expected "d" to decrease panOffsetX (${panXBeforeD} -> ${panXAfterD})`);
+
+    await page.keyboard.press('a');
+    await page.waitForFunction(
+      (prevPanX) => (JSON.parse(localStorage.getItem('capy_active_session_v8') || '{}').panOffsetX ?? 0) > prevPanX,
+      panXAfterD,
+      { timeout: 3000 }
+    );
+    const panXAfterA = await page.evaluate(() => {
+      return JSON.parse(localStorage.getItem('capy_active_session_v8') || '{}').panOffsetX ?? 0;
+    });
+    assert.ok(panXAfterA > panXAfterD, `Expected "a" to increase panOffsetX (${panXAfterD} -> ${panXAfterA})`);
+
+    // '-' zooms out while staying above 1.0x
+    const zoomBeforeMinus = await page.evaluate(() => {
+      return JSON.parse(localStorage.getItem('capy_active_session_v8') || '{}').zoomScale ?? 1;
+    });
+    await page.keyboard.press('-');
+    await page.waitForFunction(
+      (prevZoom) => (JSON.parse(localStorage.getItem('capy_active_session_v8') || '{}').zoomScale ?? 1) < prevZoom,
+      zoomBeforeMinus,
+      { timeout: 3000 }
+    );
+    const zoomAfterMinus = await page.evaluate(() => {
+      return JSON.parse(localStorage.getItem('capy_active_session_v8') || '{}').zoomScale ?? 1;
+    });
+    assert.ok(
+      zoomAfterMinus < zoomBeforeMinus && zoomAfterMinus > 1.0,
+      `Expected "-" to zoom out from ${zoomBeforeMinus} while remaining > 1.0, got ${zoomAfterMinus}`
+    );
+
     await page.keyboard.press('0');
     await page.waitForFunction(
       () => Math.abs((JSON.parse(localStorage.getItem('capy_active_session_v8') || '{}').zoomScale ?? 1) - 1) < 0.001,
@@ -1097,7 +1581,7 @@ export async function runCoopCloudOfflineE2e(ctx) {
       `Expected coloring regions to increment totalRegionsColored in capy_player_stats_v1 (${prevTotalColored} -> ${nextTotalColored})`
     );
 
-    await page.locator('button[title="Settings and Menu"]').click();
+    await page.getByTestId('topbar-settings-btn').click();
     await page.getByTestId('settings-tab-about').click();
     const statsCard = page.getByTestId('lifetime-stats-card');
     await statsCard.waitFor({ state: 'visible', timeout: 5000 });

@@ -32,7 +32,7 @@ on:
         type: boolean
         default: false
       run_e2e:
-        description: 'Force Playwright E2E run even for non-main branches'
+        description: 'Force full Playwright E2E run even for non-main branches'
         required: false
         type: boolean
         default: false
@@ -63,11 +63,13 @@ jobs:
       is_main_sync: ${{ steps.target.outputs.is_main_sync }}
       is_draft: ${{ steps.target.outputs.is_draft }}
       has_web_changes: ${{ steps.target.outputs.has_web_changes }}
+      has_e2e_changes: ${{ steps.target.outputs.has_e2e_changes }}
+      e2e_mode: ${{ steps.target.outputs.e2e_mode }}
       checkout_ref: ${{ steps.target.outputs.checkout_ref }}
     steps:
       - name: Determine deployment target
         id: target
-        uses: actions/github-script@v9
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9
         env:
           BASE_PREVIEW_URL: https://${{ github.repository_owner }}.github.io/${{ github.event.repository.name }}
         with:
@@ -80,6 +82,7 @@ jobs:
             const branchFromPayload = context.payload?.pull_request?.head?.ref;
             const branch = branchInput || branchFromPayload || context.ref.replace('refs/heads/', '');
             const allowWithoutPr = String(allowWithoutPrInput).toLowerCase() === 'true';
+            const runE2e = String(inputs.run_e2e).toLowerCase() === 'true';
 
             if (!branch) {
               core.setFailed('Branch name is required');
@@ -106,8 +109,25 @@ jobs:
               }
             }
 
+            const WEB_RUNTIME_EXACT_FILES = new Set([
+              'web/index.html',
+              'web/package.json',
+              'web/package-lock.json',
+              'web/vite.config.ts',
+              'web/tsconfig.json',
+            ]);
+            const isWebRuntimeFile = (filename) =>
+              typeof filename === 'string' &&
+              (filename.startsWith('web/src/') ||
+                filename.startsWith('web/public/') ||
+                WEB_RUNTIME_EXACT_FILES.has(filename));
+            const isE2eFile = (filename) =>
+              typeof filename === 'string' &&
+              (filename.startsWith('web/scripts/tests/e2e/') || filename === 'web/scripts/test.mjs');
+
             let isDocsOnlyPr = false;
             let hasWebChanges = true;
+            let hasE2eChanges = false;
             if (isPullRequest && prNumber) {
               try {
                 const files = await github.paginate(github.rest.pulls.listFiles, {
@@ -127,9 +147,11 @@ jobs:
                       f.filename === 'LICENSE'
                   );
                 hasWebChanges =
-                  files.length === 0 ||
-                  files.some((f) => typeof f?.filename === 'string' && f.filename.startsWith('web/'));
+                  files.length === 0 || files.some((f) => isWebRuntimeFile(f?.filename));
+                hasE2eChanges =
+                  files.length === 0 || files.some((f) => isE2eFile(f?.filename));
               } catch (error) {
+                hasE2eChanges = true;
                 core.warning(`Failed to inspect PR changed files for #${prNumber}: ${error.message}`);
               }
             } else if (context.eventName === 'push') {
@@ -148,9 +170,8 @@ jobs:
                   });
                   const changedFiles = Array.isArray(pushCmp?.files) ? pushCmp.files : null;
                   if (changedFiles && changedFiles.length > 0 && changedFiles.length < 300) {
-                    hasWebChanges = changedFiles.some(
-                      (f) => typeof f?.filename === 'string' && f.filename.startsWith('web/')
-                    );
+                    hasWebChanges = changedFiles.some((f) => isWebRuntimeFile(f?.filename));
+                    hasE2eChanges = changedFiles.some((f) => isE2eFile(f?.filename));
                   }
                 } catch (error) {
                   core.warning(`Failed to inspect push changed files (${beforeSha}...${context.sha}): ${error.message}`);
@@ -347,12 +368,39 @@ jobs:
               }
             }
 
+            let e2eMode = 'skip';
+            if (!shouldSkip && !isMainSync) {
+              if (isPullRequest) {
+                if (!isDraftPr) {
+                  if (baseRef === 'main') {
+                    e2eMode = 'full';
+                  } else if (baseRef === 'beta') {
+                    if (hasE2eChanges) {
+                      e2eMode = 'full';
+                    } else if (hasWebChanges) {
+                      e2eMode = 'smoke';
+                    }
+                  }
+                }
+              } else if (context.eventName === 'push') {
+                if (context.ref === 'refs/heads/main' && (hasWebChanges || hasE2eChanges)) {
+                  e2eMode = 'full';
+                }
+              } else if (context.eventName === 'workflow_dispatch') {
+                if (targetDir === '.' || runE2e) {
+                  e2eMode = 'full';
+                }
+              }
+            }
+
             const summaryLines = [
               `Branch: ${branch}`,
               `Checkout ref: ${checkoutRef}`,
               prNumber ? `PR: #${prNumber}` : 'PR: none found',
               `Target directory: ${targetDir}`,
               `Has web changes: ${hasWebChanges}`,
+              `Has E2E changes: ${hasE2eChanges}`,
+              `E2E mode: ${e2eMode}`,
               `Preview URL (Web): ${previewUrl}`,
               `Android APK URL: ${previewUrl}capy.apk`,
             ];
@@ -375,6 +423,8 @@ jobs:
             core.setOutput('is_main_sync', isMainSync ? 'true' : 'false');
             core.setOutput('is_draft', isDraftPr ? 'true' : 'false');
             core.setOutput('has_web_changes', hasWebChanges ? 'true' : 'false');
+            core.setOutput('has_e2e_changes', hasE2eChanges ? 'true' : 'false');
+            core.setOutput('e2e_mode', e2eMode);
             core.setOutput('checkout_ref', checkoutRef);
 
             core.summary.addRaw(summaryLines.join('\n')).write();
@@ -390,13 +440,13 @@ jobs:
     steps:
       - name: Check out source
         if: needs.prepare.outputs.skip != 'true' || needs.prepare.outputs.is_docs_only == 'true' || needs.prepare.outputs.is_main_sync == 'true'
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           ref: ${{ needs.prepare.outputs.checkout_ref }}
 
       - name: Use Node.js 22
         if: needs.prepare.outputs.skip != 'true' && needs.prepare.outputs.is_main_sync != 'true'
-        uses: actions/setup-node@v7
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7
         with:
           node-version: '22'
           cache: 'npm'
@@ -404,7 +454,7 @@ jobs:
 
       - name: Use Node.js 22 (fast-path sanity)
         if: (needs.prepare.outputs.skip == 'true' && needs.prepare.outputs.is_docs_only == 'true') || needs.prepare.outputs.is_main_sync == 'true'
-        uses: actions/setup-node@v7
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7
         with:
           node-version: '22'
 
@@ -416,7 +466,7 @@ jobs:
       - name: Cache web node_modules
         id: node-modules-cache
         if: needs.prepare.outputs.skip != 'true' && needs.prepare.outputs.is_main_sync != 'true'
-        uses: actions/cache@v6
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
         with:
           path: web/node_modules
           key: ${{ runner.os }}-node22-modules-${{ hashFiles('web/package-lock.json') }}
@@ -444,7 +494,7 @@ jobs:
 
       - name: Upload web dist artifact
         if: needs.prepare.outputs.skip != 'true' && needs.prepare.outputs.is_main_sync != 'true'
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: web-dist-${{ github.run_attempt }}
           path: web/dist
@@ -461,24 +511,24 @@ jobs:
       contents: read
     steps:
       - name: Check out source
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           ref: ${{ needs.prepare.outputs.checkout_ref }}
 
       - name: Download web dist artifact
-        uses: actions/download-artifact@v8
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
           name: web-dist-${{ github.run_attempt }}
           path: web/dist
 
       - name: Set up JDK 17
-        uses: actions/setup-java@v6
+        uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6
         with:
           distribution: 'temurin'
           java-version: '17'
 
       - name: Setup Gradle
-        uses: gradle/actions/setup-gradle@v6
+        uses: gradle/actions/setup-gradle@8da46b539cd8fe6ab27ca75128919a18d757604c # v6
         with:
           cache-read-only: ${{ github.ref != 'refs/heads/main' && github.ref != 'refs/heads/beta' }}
 
@@ -501,7 +551,7 @@ jobs:
           cp app/build/outputs/apk/debug/app-debug.apk staging/apk/capy.apk
 
       - name: Upload build artifacts
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: build-artifacts-${{ github.run_attempt }}
           path: staging
@@ -511,19 +561,19 @@ jobs:
   e2e_release_gate:
     name: Playwright E2E
     needs: [prepare, build]
-    if: needs.prepare.outputs.skip != 'true' && needs.prepare.outputs.is_main_sync != 'true' && needs.build.result == 'success' && ((github.event_name == 'push' && github.ref == 'refs/heads/main' && needs.prepare.outputs.has_web_changes == 'true') || (github.event_name == 'workflow_dispatch' && (needs.prepare.outputs.target_dir == '.' || github.event.inputs.run_e2e == 'true')) || (github.event_name == 'pull_request' && needs.prepare.outputs.is_draft != 'true' && (github.base_ref == 'main' || (github.base_ref == 'beta' && needs.prepare.outputs.has_web_changes == 'true'))))
+    if: needs.prepare.outputs.skip != 'true' && needs.prepare.outputs.is_main_sync != 'true' && needs.build.result == 'success' && (needs.prepare.outputs.e2e_mode == 'smoke' || needs.prepare.outputs.e2e_mode == 'full')
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
       contents: read
     steps:
       - name: Check out source
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           ref: ${{ needs.prepare.outputs.checkout_ref }}
 
       - name: Use Node.js 22
-        uses: actions/setup-node@v7
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7
         with:
           node-version: '22'
           cache: 'npm'
@@ -531,20 +581,20 @@ jobs:
 
       - name: Cache web node_modules
         id: node-modules-cache
-        uses: actions/cache@v6
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
         with:
           path: web/node_modules
           key: ${{ runner.os }}-node22-modules-${{ hashFiles('web/package-lock.json') }}
 
       - name: Cache Playwright Chromium
         id: playwright-cache
-        uses: actions/cache@v6
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
         with:
           path: ~/.cache/ms-playwright
           key: ${{ runner.os }}-playwright-${{ hashFiles('web/package-lock.json') }}
 
       - name: Download web dist artifact
-        uses: actions/download-artifact@v8
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
           name: web-dist-${{ github.run_attempt }}
           path: web/dist
@@ -568,16 +618,24 @@ jobs:
             fi
           fi
 
-      - name: Run Parallel Headless Chromium E2E Suite
+      - name: Run Headless Chromium E2E Suite (${{ needs.prepare.outputs.e2e_mode }})
         working-directory: web
         env:
+          E2E_MODE: ${{ needs.prepare.outputs.e2e_mode }}
           VITE_GOOGLE_CLIENT_ID: ${{ vars.VITE_GOOGLE_CLIENT_ID }}
           VITE_MICROSOFT_CLIENT_ID: ${{ vars.VITE_MICROSOFT_CLIENT_ID }}
           VITE_APPLE_CLIENT_ID: ${{ vars.VITE_APPLE_CLIENT_ID }}
           VITE_APPLE_CLOUDKIT_CONTAINER: ${{ vars.VITE_APPLE_CLOUDKIT_CONTAINER }}
           VITE_APPLE_CLOUDKIT_API_TOKEN: ${{ vars.VITE_APPLE_CLOUDKIT_API_TOKEN }}
           CAPY_ANDROID_SHA256_CERT_FINGERPRINTS: ${{ vars.CAPY_ANDROID_SHA256_CERT_FINGERPRINTS }}
-        run: npm run test:e2e -- --workers=4
+        run: |
+          if [ "${E2E_MODE}" = "smoke" ]; then
+            echo "Running fast smoke E2E suite (boot + gameplay)..."
+            npm run test:e2e:smoke
+          else
+            echo "Running full parallel E2E suite (10 suites, 24 stages, workers=4)..."
+            npm run test:e2e -- --workers=4
+          fi
 
   deploy_preview:
     name: Deploy Preview
@@ -599,7 +657,7 @@ jobs:
       pull-requests: write
     steps:
       - name: Checkout PR manifest scripts
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           ref: ${{ needs.prepare.outputs.checkout_ref }}
           sparse-checkout: |
@@ -608,7 +666,7 @@ jobs:
 
       - name: Resolve build artifact name
         id: build_artifact
-        uses: actions/github-script@v9
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9
         env:
           CURRENT_RUN_ATTEMPT: ${{ github.run_attempt }}
         with:
@@ -641,7 +699,7 @@ jobs:
             core.setFailed(`Unable to find any non-expired build-artifacts-* artifact for workflow run ${context.runId}.`);
 
       - name: Download build artifacts
-        uses: actions/download-artifact@v8
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
           name: ${{ steps.build_artifact.outputs.name }}
           path: staging
@@ -723,14 +781,14 @@ jobs:
           ls -lah "${LIST_PATH}" | tee -a deployment-directory-listing.txt
 
       - name: Upload Pages artifact
-        uses: actions/upload-pages-artifact@v5
+        uses: actions/upload-pages-artifact@fc324d3547104276b827a68afc52ff2a11cc49c9 # v5
         with:
           path: pages
           name: github-pages-${{ github.run_attempt }}
           include-hidden-files: true
 
       - name: Wait for Pages artifact index visibility
-        uses: actions/github-script@v9
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9
         env:
           ARTIFACT_NAME: github-pages-${{ github.run_attempt }}
         with:
@@ -763,7 +821,7 @@ jobs:
       - name: Deploy to GitHub Pages
         id: deployment
         continue-on-error: true
-        uses: actions/deploy-pages@v5
+        uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # v5
         with:
           artifact_name: github-pages-${{ github.run_attempt }}
 
@@ -774,13 +832,13 @@ jobs:
       - name: Retry Deploy to GitHub Pages
         id: deployment_retry
         if: steps.deployment.outcome != 'success'
-        uses: actions/deploy-pages@v5
+        uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # v5
         with:
           artifact_name: github-pages-${{ github.run_attempt }}
 
       - name: Comment PR with preview & APK links
         if: needs.prepare.outputs.pr != ''
-        uses: actions/github-script@v9
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9
         with:
           script: |
             const prNumber = Number('${{ needs.prepare.outputs.pr }}');
@@ -836,7 +894,7 @@ jobs:
   deploy:
     name: Deploy Pages
     needs: [prepare, build, android_build, e2e_release_gate]
-    if: always() && github.event.repository.has_pages == true && needs.prepare.result == 'success' && needs.prepare.outputs.skip != 'true' && needs.prepare.outputs.is_main_sync != 'true' && needs.prepare.outputs.target_dir == '.' && needs.build.result == 'success' && needs.android_build.result == 'success' && (needs.e2e_release_gate.result == 'success' || (needs.prepare.outputs.has_web_changes == 'false' && needs.e2e_release_gate.result == 'skipped')) && (github.event_name != 'pull_request' || (github.event.pull_request.user.login != 'dependabot[bot]' && github.event.pull_request.head.repo.full_name == github.repository))
+    if: always() && github.event.repository.has_pages == true && needs.prepare.result == 'success' && needs.prepare.outputs.skip != 'true' && needs.prepare.outputs.is_main_sync != 'true' && needs.prepare.outputs.target_dir == '.' && needs.build.result == 'success' && needs.android_build.result == 'success' && (needs.e2e_release_gate.result == 'success' || (needs.prepare.outputs.e2e_mode == 'skip' && needs.e2e_release_gate.result == 'skipped')) && (github.event_name != 'pull_request' || (github.event.pull_request.user.login != 'dependabot[bot]' && github.event.pull_request.head.repo.full_name == github.repository))
     runs-on: ubuntu-latest
     timeout-minutes: 10
     environment:
@@ -853,7 +911,7 @@ jobs:
       pull-requests: write
     steps:
       - name: Checkout PR manifest scripts
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           ref: ${{ needs.prepare.outputs.checkout_ref }}
           sparse-checkout: |
@@ -862,7 +920,7 @@ jobs:
 
       - name: Resolve build artifact name
         id: build_artifact
-        uses: actions/github-script@v9
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9
         env:
           CURRENT_RUN_ATTEMPT: ${{ github.run_attempt }}
         with:
@@ -895,7 +953,7 @@ jobs:
             core.setFailed(`Unable to find any non-expired build-artifacts-* artifact for workflow run ${context.runId}.`);
 
       - name: Download build artifacts
-        uses: actions/download-artifact@v8
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
           name: ${{ steps.build_artifact.outputs.name }}
           path: staging
@@ -988,14 +1046,14 @@ jobs:
           ls -lah "${LIST_PATH}" | tee -a deployment-directory-listing.txt
 
       - name: Upload Pages artifact
-        uses: actions/upload-pages-artifact@v5
+        uses: actions/upload-pages-artifact@fc324d3547104276b827a68afc52ff2a11cc49c9 # v5
         with:
           path: pages
           name: github-pages-${{ github.run_attempt }}
           include-hidden-files: true
 
       - name: Wait for Pages artifact index visibility
-        uses: actions/github-script@v9
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9
         env:
           ARTIFACT_NAME: github-pages-${{ github.run_attempt }}
         with:
@@ -1028,7 +1086,7 @@ jobs:
       - name: Deploy to GitHub Pages
         id: deployment
         continue-on-error: true
-        uses: actions/deploy-pages@v5
+        uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # v5
         with:
           artifact_name: github-pages-${{ github.run_attempt }}
 
@@ -1039,13 +1097,13 @@ jobs:
       - name: Retry Deploy to GitHub Pages
         id: deployment_retry
         if: steps.deployment.outcome != 'success'
-        uses: actions/deploy-pages@v5
+        uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # v5
         with:
           artifact_name: github-pages-${{ github.run_attempt }}
 
       - name: Comment PR with preview & APK links
         if: needs.prepare.outputs.pr != ''
-        uses: actions/github-script@v9
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9
         with:
           script: |
             const prNumber = Number('${{ needs.prepare.outputs.pr }}');

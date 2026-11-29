@@ -151,12 +151,13 @@ npm run dev               # Local Vite dev server on http://localhost:3000
 npm run test:sanity       # Fast (< 2s) version, changelog & markdown hygiene gate
 npm run lint              # Strict TypeScript + oxlint guardrails (tsc + oxlint) -- MANDATORY for code PRs
 npm run build             # Production bundle (tsc && vite build -> web/dist/) -- MANDATORY for code PRs
-npm run test:unit         # Fast Vite SSR engine, codec, version/changelog & workflow unit checks
-npm run test:e2e:smoke    # Fast (~15-20s) critical-path Playwright smoke E2E (boot + gameplay)
-npm run test:e2e          # Parallel Playwright E2E only (--suite=<csv>, --workers=<n>, --shard=i/n)
+npm run test:unit         # Fast (~15s) Vite SSR engine, codec, version/changelog & workflow unit checks
+npm run test:e2e:smoke    # Fast (~15-20s) critical-path Playwright smoke E2E (boot + gameplay; default dev/beta CI tier)
+npm run test:e2e          # Parallel Playwright E2E (--suite=<affected> for dev; full 10-suite for main/E2E edits)
 npm test                  # Unified engine, codec, version/changelog & parallel Playwright E2E suite
 npm run changelog:compile # Batch .changelog/*.md fragments into CHANGELOG.md & sync package*.json (--promote for Production)
 npm run gallery:capture   # Refresh docs/gallery/*.png + puzzle_completion.webp (self-hosts Vite preview from dist/)
+npm run playstore:capture # Refresh docs/play-store/screenshots/foldable_*.png (1:1, 4:3, 10:16) from dist/
 npm run generate:samples  # Rebuild web/public/assets/sample_saves.capy & daily_saves.capy
 ```
 
@@ -186,21 +187,21 @@ Capy runs five core GitHub Actions workflows in [`.github/workflows/`](./.github
 <!-- capy-dev-only:end -->
 
 ### 1. Unified 3-Tier Fast Build Gate, Async E2E/Android & Pages Deployment ([`deploy-branch.yml`](./.github/workflows/deploy-branch.yml))
-- **Fast Blocking Gate + Async Heavy Jobs**: Required branch checks (`Build & Test`) use cached `web/node_modules`, `< 2s` sanity checks, TypeScript + `oxlint` lint, Web build, and headless `--unit` tests (`node scripts/test.mjs --unit`, zero Chromium). **`Android APK`**, **`Deploy Preview`** (unblocked Alpha/Beta deploys), and smart tiered 4-worker **`Playwright E2E`** run asynchronously without blocking feature PR checks or previews.
+- **Fast Blocking Gate + Async Heavy Jobs**: Required branch checks (`Build & Test`) use cached `web/node_modules`, `< 2s` sanity checks, TypeScript + `oxlint` lint, Web build, and headless `--unit` tests (`node scripts/test.mjs --unit`, zero Chromium). **`Android APK`**, **`Deploy Preview`** (unblocked Alpha/Beta deploys), and tiered **`Playwright E2E`** (`skip` / `smoke` / `full`) run asynchronously without blocking feature PR checks or previews.
 - **Fast Sanity Paths (`isDocsOnlyPr` & `is_main_sync`)**: Pull requests that exclusively touch `**.md`, `docs/**`, `notes/**`, `.gitignore`, or `LICENSE`, or verified `sync/beta-from-main -> beta` ancestry syncs whose `HEAD` tree is byte-identical to `origin/main`, run the `< 2s` `npm run test:sanity` check in `Build & Test` while skipping redundant Web/Android builds, E2E re-runs, and Alpha Pages deployment.
 - **Job 0 -- `prepare` (`Target`, `contents: read`, `pull-requests: read`)**:
-  - Resolves `target_dir` (`/alpha/<number>/`, `/beta/`, or `/`), `checkout_ref`, `is_docs_only`, `is_main_sync`, `is_draft`, `has_web_changes`, and `skip` flags once before downstream fan-out.
+  - Resolves `target_dir` (`/alpha/<number>/`, `/beta/`, or `/`), `checkout_ref`, `is_docs_only`, `is_main_sync`, `is_draft`, `has_web_changes` (runtime web files only), `has_e2e_changes` (`web/scripts/tests/e2e/**` or `web/scripts/test.mjs`), `e2e_mode` (`skip` | `smoke` | `full`), and `skip` flags once before downstream fan-out.
 - **Job 1 -- `build` (`Build & Test`, `contents: read`, required)**:
   - Runs concurrently across open PRs (`main` and `beta` bases) with `cancel-in-progress: true` per PR/ref.
   - Injects `vars.VITE_GOOGLE_CLIENT_ID`, `vars.VITE_MICROSOFT_CLIENT_ID`, `vars.VITE_APPLE_CLIENT_ID`, `vars.VITE_APPLE_CLOUDKIT_CONTAINER`, `vars.VITE_APPLE_CLOUDKIT_API_TOKEN`, and `vars.CAPY_ANDROID_SHA256_CERT_FINGERPRINTS`, restores cached `web/node_modules`, runs `npm run test:sanity && npm run lint && npm run build` plus `node scripts/test.mjs --unit`, and uploads `web-dist` (`web/dist/`).
 - **Job 2 -- `android_build` (`Android APK`, `contents: read`, async)**:
   - Downloads `web-dist`, injects `vars.CAPY_PLAY_GAMES_APP_ID`, sets up JDK 17 + Gradle, executes `./gradlew app:testDebugUnitTest app:lintVitalRelease app:assembleDebug --build-cache`, and uploads `build-artifacts` (`staging/web/` + `staging/apk/capy.apk`) for Pages without slowing down `Build & Test`.
-- **Job 3 -- `e2e_release_gate` (`Playwright E2E`, `contents: read`, smart tiered async on `beta`, required for `main`)**:
-  - Runs on ready non-docs/non-main-sync PRs targeting `main` (always) or `beta` (`has_web_changes == 'true'`), on `push` to `main` (`has_web_changes == 'true'`), and on `workflow_dispatch` targeting `main` (or `run_e2e == true`), skipping non-web-only changes and redundant post-merge `beta` pushes. Downloads `web-dist` + cached `~/.cache/ms-playwright`, injects the matching `vars.VITE_*` / `vars.CAPY_ANDROID_SHA256_CERT_FINGERPRINTS` env vars, and runs `npm run test:e2e -- --workers=4`.
+- **Job 3 -- `e2e_release_gate` (`Playwright E2E`, `contents: read`, tiered async on `beta`, required for `main`)**:
+  - Gated by `prepare`'s `e2e_mode`: `skip` for unit-test/sanity-only (`web/scripts/tests/unit/**`, `web/scripts/*.test.mjs`, `web/scripts/sanity.mjs`), non-web, draft, docs-only, `is_main_sync`, and post-merge `beta` pushes; `smoke` running `npm run test:e2e:smoke` (`~20s`) on ready runtime-web `beta` PRs; `full` running `npm run test:e2e -- --workers=4` (`~105s`) on ready `beta -> main` PRs, `push` to `main` with runtime web or E2E harness changes, ready `beta` PRs modifying `web/scripts/tests/e2e/**` or `web/scripts/test.mjs`, and non-skipped `workflow_dispatch` runs with `run_e2e == true` or `target_dir == '.'`. Downloads `web-dist` + cached `~/.cache/ms-playwright` and injects the matching `vars.VITE_*` / `vars.CAPY_ANDROID_SHA256_CERT_FINGERPRINTS` env vars.
 - **Job 4a -- `deploy_preview` (`Deploy Preview`, unblocked Alpha & Beta deploys)**:
   - Depends only on `needs: [prepare, build, android_build]` (`target_dir != '.'`), publishing Alpha PR builds (`/alpha/<number>/` + `/alpha/<number>/capy.apk` + PR comment) and `beta` branch pushes (`/beta/` + `/beta/capy.apk` + `--refresh-404`) immediately without waiting for `Playwright E2E`.
 - **Job 4b -- `deploy` (`Deploy Pages`, E2E-gated Production deploys)**:
-  - Depends on `needs: [prepare, build, android_build, e2e_release_gate]` (`target_dir == '.'`), strictly requiring `e2e_release_gate == 'success'` (or `skipped` only when `has_web_changes == 'false'`) before publishing `main` to `/` and `/capy.apk` (excluding `/alpha/` and `/beta/` during `rsync` and refreshing `404.html` via `--refresh-404`).
+  - Depends on `needs: [prepare, build, android_build, e2e_release_gate]` (`target_dir == '.'`), strictly requiring `e2e_release_gate == 'success'` (or `skipped` only when `e2e_mode == 'skip'`) before publishing `main` to `/` and `/capy.apk` (excluding `/alpha/` and `/beta/` during `rsync` and refreshing `404.html` via `--refresh-404`).
   - Both deploy jobs share `concurrency: { group: deploy-pages, cancel-in-progress: false }`, upload Pages artifacts with `include-hidden-files: true` (preserving `.well-known/assetlinks.json`), and squash `gh-pages` into a single **orphan commit** on every push so binary `.apk` artifacts never bloat Git history.
 
 ### 2. Automated GitHub Release & Play Store Bundle Publisher ([`release.yml`](./.github/workflows/release.yml))

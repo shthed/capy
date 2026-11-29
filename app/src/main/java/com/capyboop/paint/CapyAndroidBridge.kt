@@ -1,6 +1,5 @@
 package com.capyboop.paint
 
-import android.annotation.TargetApi
 import android.content.Context
 import android.content.Intent
 import android.os.Build
@@ -108,6 +107,11 @@ class CapyAndroidBridge(
         Log.d(TAG, "Modal state updated: isOpen=$isOpen")
         isModalOpen = isOpen
         onModalStateChanged(isOpen)
+    }
+
+    internal fun resetModalState() {
+        isModalOpen = false
+        onModalStateChanged(false)
     }
 
     @JavascriptInterface
@@ -298,7 +302,6 @@ class CapyAndroidBridge(
     }
 
     internal object Api26FileMover {
-        @TargetApi(Build.VERSION_CODES.O)
         fun moveReplacing(source: File, target: File): Boolean {
             return BackupStorageDelegate.Api26FileMover.moveReplacing(source, target)
         }
