@@ -44,6 +44,28 @@ export interface UseViewportAndShortcutsParams {
   handleRedo: (bypassReplayCheck?: boolean) => void;
   dismissPostLoadReplayIfAwaiting: () => boolean;
   markTutorialActionTried: (action: keyof TutorialTriedActions) => void;
+  onTriggerHintShortcut?: () => boolean;
+  onTogglePreviewShortcut?: () => void;
+}
+
+export type GameplayShortcutAction = 'hint' | 'fullscreen' | 'preview';
+
+export interface GameplayShortcutContext {
+  key: string;
+  repeat?: boolean;
+  ctrlKey?: boolean;
+  metaKey?: boolean;
+  altKey?: boolean;
+  hasPuzzle: boolean;
+  isBlockedOverlay: boolean;
+  isEditableTarget: boolean;
+  isAndroid: boolean;
+}
+
+export interface GameplayShortcutDispatchCallbacks {
+  onTriggerHintShortcut?: () => boolean;
+  onToggleFullscreen: () => void | Promise<void>;
+  onTogglePreviewShortcut?: () => void;
 }
 
 export type ShortcutAction =
@@ -72,16 +94,159 @@ const VIEWPORT_SHORTCUT_MAP: Record<string, ShortcutAction> = {
   D: { kind: 'pan', dx: -64, dy: 0 },
 };
 
+type EditableCandidateNode = {
+  tagName?: unknown;
+  isContentEditable?: unknown;
+  contentEditable?: unknown;
+  getAttribute?: (name: string) => string | null;
+  closest?: (selector: string) => EditableCandidateNode | null;
+  parentElement?: EditableCandidateNode | null;
+};
+
+function readContentEditableState(node: EditableCandidateNode): 'editable' | 'false' | 'inherit' {
+  const rawProp = typeof node.contentEditable === 'string' ? node.contentEditable : null;
+  const rawAttr =
+    (rawProp === null || rawProp.toLowerCase() === 'inherit') &&
+    typeof node.getAttribute === 'function'
+      ? node.getAttribute('contenteditable')
+      : null;
+  const raw = rawAttr ?? rawProp;
+  if (raw === null) return 'inherit';
+  const normalized = raw.toLowerCase();
+  if (normalized === 'true' || normalized === '' || normalized === 'plaintext-only') {
+    return 'editable';
+  }
+  if (normalized === 'false') {
+    return 'false';
+  }
+  return 'inherit';
+}
+
+function hasEditableAncestor(node: EditableCandidateNode): boolean {
+  if (typeof node.closest === 'function') {
+    const host = node.closest('[contenteditable]');
+    if (!host || typeof host !== 'object') return false;
+    const hostState = readContentEditableState(host);
+    if (hostState === 'false' || host.isContentEditable === false) return false;
+    if (hostState === 'editable' || host.isContentEditable === true) return true;
+    return typeof host.contentEditable !== 'string' && typeof host.getAttribute !== 'function';
+  }
+  let cur = node.parentElement;
+  let depth = 0;
+  while (cur && typeof cur === 'object' && depth < 64) {
+    const state = readContentEditableState(cur);
+    if (state === 'false') return false;
+    if (cur.isContentEditable === true || state === 'editable') return true;
+    cur = cur.parentElement;
+    depth += 1;
+  }
+  return false;
+}
+
 /**
  * Pure helper detecting editable DOM elements so global shortcuts never hijack typing.
  */
 export function isEditableKeyboardTarget(el: EventTarget | null): boolean {
   if (!el || typeof el !== 'object') return false;
-  const node = el as HTMLElement;
-  const tag = node.tagName ? node.tagName.toUpperCase() : '';
+  const node = el as EditableCandidateNode;
+  const tag = typeof node.tagName === 'string' ? node.tagName.toUpperCase() : '';
   if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return true;
-  if (node.isContentEditable || node.contentEditable === 'true') return true;
-  return false;
+  const ownState = readContentEditableState(node);
+  if (ownState === 'false') return false;
+  if (node.isContentEditable === true || ownState === 'editable') return true;
+  return hasEditableAncestor(node);
+}
+
+/**
+ * Pure classifier for single-key desktop gameplay shortcuts (`H` hint, `F` fullscreen, `P` preview).
+ * Suppresses key repeat, modifier chords (Ctrl/Meta/Alt), modal/loading overlays, editable targets,
+ * and Android WebView fullscreen toggles.
+ */
+export function resolveGameplayShortcutAction(
+  ctx: GameplayShortcutContext
+): GameplayShortcutAction | null {
+  if (
+    typeof ctx.key !== 'string' ||
+    ctx.isBlockedOverlay ||
+    ctx.isEditableTarget ||
+    ctx.repeat ||
+    ctx.ctrlKey ||
+    ctx.metaKey ||
+    ctx.altKey ||
+    !ctx.hasPuzzle
+  ) {
+    return null;
+  }
+  switch (ctx.key.toLowerCase()) {
+    case 'h':
+      return 'hint';
+    case 'f':
+      return ctx.isAndroid ? null : 'fullscreen';
+    case 'p':
+      return 'preview';
+    default:
+      return null;
+  }
+}
+
+function invokeFullscreenShortcutSafely(onToggleFullscreen: () => void | Promise<void>): void {
+  try {
+    const result = onToggleFullscreen();
+    if (result && typeof (result as PromiseLike<void>).then === 'function') {
+      void Promise.resolve(result).catch((err) => {
+        console.warn('Fullscreen request failed or was blocked:', err);
+      });
+    }
+  } catch (err) {
+    console.warn('Fullscreen request failed or was blocked:', err);
+  }
+}
+
+/**
+ * Dispatches classified H/F/P keyboard shortcuts and prevents default only when an action executes.
+ */
+export function dispatchGameplayShortcutEvent(
+  e: Pick<
+    KeyboardEvent,
+    'key' | 'repeat' | 'ctrlKey' | 'metaKey' | 'altKey' | 'preventDefault'
+  > & {
+    defaultPrevented?: boolean;
+  },
+  flags: {
+    hasPuzzle: boolean;
+    isBlockedOverlay: boolean;
+    isEditableTarget: boolean;
+    isAndroid: boolean;
+  },
+  callbacks: GameplayShortcutDispatchCallbacks
+): boolean {
+  if (e.defaultPrevented) return false;
+  const gameplayAction = resolveGameplayShortcutAction({
+    key: e.key,
+    repeat: e.repeat,
+    ctrlKey: e.ctrlKey,
+    metaKey: e.metaKey,
+    altKey: e.altKey,
+    hasPuzzle: flags.hasPuzzle,
+    isBlockedOverlay: flags.isBlockedOverlay,
+    isEditableTarget: flags.isEditableTarget,
+    isAndroid: flags.isAndroid,
+  });
+  if (!gameplayAction) return false;
+  if (gameplayAction === 'hint') {
+    if (callbacks.onTriggerHintShortcut?.()) {
+      e.preventDefault();
+    }
+  } else if (gameplayAction === 'fullscreen') {
+    e.preventDefault();
+    invokeFullscreenShortcutSafely(callbacks.onToggleFullscreen);
+  } else if (gameplayAction === 'preview') {
+    if (callbacks.onTogglePreviewShortcut) {
+      e.preventDefault();
+      callbacks.onTogglePreviewShortcut();
+    }
+  }
+  return true;
 }
 
 /**
@@ -155,6 +320,8 @@ export function useViewportAndShortcuts(params: UseViewportAndShortcutsParams) {
     handleRedo,
     dismissPostLoadReplayIfAwaiting,
     markTutorialActionTried,
+    onTriggerHintShortcut,
+    onTogglePreviewShortcut,
   } = params;
 
   const [visibleColorIds, setVisibleColorIds] = useState<Set<number>>(new Set());
@@ -300,6 +467,7 @@ export function useViewportAndShortcuts(params: UseViewportAndShortcutsParams) {
   }, []);
 
   const handleToggleFullscreen = useCallback(async () => {
+    if (NativeBridge.isAndroid || typeof document === 'undefined') return;
     markTutorialActionTried('peek_fullscreen');
     try {
       const doc = document as Document & {
@@ -313,12 +481,15 @@ export function useViewportAndShortcuts(params: UseViewportAndShortcutsParams) {
           await doc.webkitExitFullscreen();
         }
       } else {
-        const el = document.documentElement as HTMLElement & {
-          webkitRequestFullscreen?: () => Promise<void>;
-        };
-        if (el.requestFullscreen) {
+        const el = document.documentElement as
+          | (HTMLElement & {
+              webkitRequestFullscreen?: () => Promise<void>;
+            })
+          | null
+          | undefined;
+        if (el?.requestFullscreen) {
           await el.requestFullscreen();
-        } else if (el.webkitRequestFullscreen) {
+        } else if (el?.webkitRequestFullscreen) {
           await el.webkitRequestFullscreen();
         }
       }
@@ -488,16 +659,16 @@ export function useViewportAndShortcuts(params: UseViewportAndShortcutsParams) {
     ]
   );
 
-  // Global keyboard shortcuts: Ctrl/Cmd+Z/Y, 1..9 swatches, +/-, 0, Arrow/WASD
+  // Global keyboard shortcuts: Ctrl/Cmd+Z/Y, 1..9 swatches, H/F/P gameplay actions, +/-, 0, Arrow/WASD
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
-      if (showSettings || showPaletteOptions || isLoading) return;
-      if (
+      if (e.defaultPrevented) return;
+      const isBlockedOverlay = showSettings || showPaletteOptions || isLoading;
+      if (isBlockedOverlay) return;
+      const isEditable =
         isEditableKeyboardTarget(e.target) ||
-        (typeof document !== 'undefined' && isEditableKeyboardTarget(document.activeElement))
-      ) {
-        return;
-      }
+        (typeof document !== 'undefined' && isEditableKeyboardTarget(document.activeElement));
+      if (isEditable) return;
       if ((e.ctrlKey || e.metaKey) && !e.altKey) {
         handleUndoRedoShortcut(e);
         return;
@@ -505,6 +676,24 @@ export function useViewportAndShortcuts(params: UseViewportAndShortcutsParams) {
       if (e.ctrlKey || e.metaKey || e.altKey || !puzzle) return;
       if (e.key >= '1' && e.key <= '9') {
         handleDigitSwatchShortcut(e, puzzle);
+        return;
+      }
+      if (
+        dispatchGameplayShortcutEvent(
+          e,
+          {
+            hasPuzzle: Boolean(puzzle),
+            isBlockedOverlay,
+            isEditableTarget: isEditable,
+            isAndroid: NativeBridge.isAndroid,
+          },
+          {
+            onTriggerHintShortcut,
+            onToggleFullscreen: handleToggleFullscreen,
+            onTogglePreviewShortcut,
+          }
+        )
+      ) {
         return;
       }
       const action = resolveViewportShortcutAction(e.key);
@@ -522,6 +711,9 @@ export function useViewportAndShortcuts(params: UseViewportAndShortcutsParams) {
     puzzle,
     handleUndoRedoShortcut,
     handleDigitSwatchShortcut,
+    handleToggleFullscreen,
+    onTriggerHintShortcut,
+    onTogglePreviewShortcut,
     applyViewportShortcut,
   ]);
 

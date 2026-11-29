@@ -192,6 +192,7 @@ export const App: React.FC = () => {
   const activeBlobUrlRef = useRef<string | null>(null);
   const flushPendingViewportSaveRef = useRef<() => void>(() => {});
   const exitTutorialReplayRef = useRef<() => void>(() => {});
+  const triggerHintShortcutRef = useRef<() => boolean>(() => false);
 
   useEffect(() => {
     StorageService.requestPersistentStorageOnce();
@@ -483,6 +484,32 @@ export const App: React.FC = () => {
     handleOpenTimelineReplay(undoStackRef.current);
   }, [handleOpenTimelineReplay, undoStackRef]);
 
+  const handleTopBarTogglePreview = useCallback(() => {
+    dismissPostLoadReplayIfAwaiting();
+    markTutorialActionTried('peek_fullscreen');
+    const nextPreview = !isPreviewModeRef.current;
+    isPreviewModeRef.current = nextPreview;
+    if (
+      nextPreview &&
+      showTutorialRef.current &&
+      TUTORIAL_STEPS[tutorialStepRef.current]?.key === 'peek_fullscreen'
+    ) {
+      tutorialTriggeredPreviewRef.current = true;
+    } else if (!nextPreview) {
+      tutorialTriggeredPreviewRef.current = false;
+    }
+    setIsPreviewMode(nextPreview);
+  }, [
+    dismissPostLoadReplayIfAwaiting,
+    isPreviewModeRef,
+    markTutorialActionTried,
+    showTutorialRef,
+    tutorialStepRef,
+    tutorialTriggeredPreviewRef,
+  ]);
+
+  const handleViewportHintShortcut = useCallback(() => triggerHintShortcutRef.current(), []);
+
   // 5. Viewport, Fullscreen & Keyboard Shortcuts Controller
   const {
     visibleColorIds,
@@ -526,6 +553,8 @@ export const App: React.FC = () => {
     handleRedo,
     dismissPostLoadReplayIfAwaiting,
     markTutorialActionTried,
+    onTriggerHintShortcut: handleViewportHintShortcut,
+    onTogglePreviewShortcut: handleTopBarTogglePreview,
   });
 
   // 6. Paint, Custom Palette, Hints & Session Stats Controller
@@ -569,6 +598,23 @@ export const App: React.FC = () => {
     setLifetimeStats,
     markTutorialActionTried,
   });
+
+  const handleHintShortcut = useCallback((): boolean => {
+    const cur = liveCoopRef.current;
+    const curPuzzle = cur.puzzle;
+    if (!curPuzzle || cur.filledRegionIds.size >= curPuzzle.regions.length) {
+      return false;
+    }
+    const didTrigger = triggerHint();
+    if (didTrigger && isReplayingRef.current) {
+      exitReplay();
+    }
+    return didTrigger;
+  }, [exitReplay, isReplayingRef, triggerHint]);
+
+  useIsomorphicLayoutEffect(() => {
+    triggerHintShortcutRef.current = handleHintShortcut;
+  }, [handleHintShortcut]);
 
   // 7. Snapshot Library, Sample Loader, Detail Tile & Export/Import Controller
   const {
@@ -735,30 +781,6 @@ export const App: React.FC = () => {
   });
 
   // Memoized UI Composition Callbacks
-  const handleTopBarTogglePreview = useCallback(() => {
-    dismissPostLoadReplayIfAwaiting();
-    markTutorialActionTried('peek_fullscreen');
-    const nextPreview = !isPreviewModeRef.current;
-    isPreviewModeRef.current = nextPreview;
-    if (
-      nextPreview &&
-      showTutorialRef.current &&
-      TUTORIAL_STEPS[tutorialStepRef.current]?.key === 'peek_fullscreen'
-    ) {
-      tutorialTriggeredPreviewRef.current = true;
-    } else if (!nextPreview) {
-      tutorialTriggeredPreviewRef.current = false;
-    }
-    setIsPreviewMode(nextPreview);
-  }, [
-    dismissPostLoadReplayIfAwaiting,
-    isPreviewModeRef,
-    markTutorialActionTried,
-    showTutorialRef,
-    tutorialStepRef,
-    tutorialTriggeredPreviewRef,
-  ]);
-
   const handleOpenSettings = useCallback(() => {
     setSettingsInitialTab(undefined);
     setShowSettings(true);

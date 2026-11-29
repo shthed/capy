@@ -346,6 +346,42 @@ export async function runStage03OffersPlaystore(ctx) {
       0,
       'Android WebView must hide web-only topbar-fullscreen-btn'
     );
+    // Verify 'f' keyboard shortcut is also suppressed under Android WebView
+    await androidGatePage.evaluate(() => {
+      window.__capyAndroidFullscreenCalls = 0;
+      window.__capyAndroidOrigReqFsDesc = Object.getOwnPropertyDescriptor(
+        document.documentElement,
+        'requestFullscreen'
+      );
+      document.documentElement.requestFullscreen = () => {
+        window.__capyAndroidFullscreenCalls = (window.__capyAndroidFullscreenCalls || 0) + 1;
+        return Promise.resolve();
+      };
+    });
+    try {
+      await androidGatePage.keyboard.press('f');
+      // INTENTIONAL_TIMING_WINDOW: negative-absence guard verifying Android WebView suppresses 'f' fullscreen shortcut
+      await androidGatePage.waitForTimeout(100);
+      assert.equal(
+        await androidGatePage.evaluate(() => window.__capyAndroidFullscreenCalls || 0),
+        0,
+        'Android WebView must suppress "f" keyboard shortcut from invoking requestFullscreen'
+      );
+    } finally {
+      await androidGatePage.evaluate(() => {
+        if (window.__capyAndroidOrigReqFsDesc) {
+          Object.defineProperty(
+            document.documentElement,
+            'requestFullscreen',
+            window.__capyAndroidOrigReqFsDesc
+          );
+        } else {
+          delete document.documentElement.requestFullscreen;
+        }
+        delete window.__capyAndroidOrigReqFsDesc;
+        delete window.__capyAndroidFullscreenCalls;
+      });
+    }
     await androidGatePage.getByTestId('topbar-settings-btn').click();
     await androidGatePage.getByTestId('settings-section-controls').waitFor({ state: 'visible', timeout: 3000 });
     assert.equal(

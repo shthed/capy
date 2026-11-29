@@ -1201,7 +1201,7 @@ export async function runCoopCloudOfflineE2e(ctx) {
     await page.keyboard.press('Escape');
     await page.getByTestId('settings-modal-close').waitFor({ state: 'hidden', timeout: 3000 });
 
-    // 10c. Keyboard shortcuts: '1' / '2' swatch select, input-focus guard, '+' zoom, ArrowRight/ArrowLeft pan, '0' reset
+    // 10c. Keyboard shortcuts: '1'/'2' swatches, H/F/P gameplay shortcuts, input-focus & modifier/repeat guards, '+' zoom, Arrow/WASD pan, '0' reset
     await page.keyboard.press('1');
     await page.waitForFunction(
       () => document.querySelector('[data-testid="palette-swatch-1"]')?.getAttribute('aria-pressed') === 'true',
@@ -1214,45 +1214,191 @@ export async function runCoopCloudOfflineE2e(ctx) {
       'Expected keyboard "1" to select swatch #1'
     );
 
-    // Verify typing '2' inside Gallery search <input> does NOT change selected swatch
-    await page.getByTestId('topbar-settings-btn').click();
-    await page.getByTestId('settings-tab-create').click();
-    const gallerySearchInput = page.getByTestId('gallery-search-input');
-    await gallerySearchInput.waitFor({ state: 'visible', timeout: 5000 });
-    await gallerySearchInput.focus();
-    await page.keyboard.type('2');
-    await page.waitForFunction(
-      () => document.querySelector('[data-testid="gallery-search-input"]')?.value === '2',
-      undefined,
-      { timeout: 3000 }
-    );
-    await gallerySearchInput.fill('');
-    await page.keyboard.press('Escape');
-    await page.getByTestId('settings-modal-close').waitFor({ state: 'hidden', timeout: 3000 });
+    // Install temporary requestFullscreen spy returning a rejected DOMException to prove F dispatch & safe fallback
+    await page.evaluate(() => {
+      window.__capyFullscreenCalls = 0;
+      window.__capyOrigReqFsDesc = Object.getOwnPropertyDescriptor(
+        document.documentElement,
+        'requestFullscreen'
+      );
+      document.documentElement.requestFullscreen = () => {
+        window.__capyFullscreenCalls = (window.__capyFullscreenCalls || 0) + 1;
+        return Promise.reject(new DOMException('denied', 'NotAllowedError'));
+      };
+    });
 
-    assert.equal(
-      await page.getByTestId('palette-swatch-1').getAttribute('aria-pressed'),
-      'true',
-      'Typing "2" inside gallery-search-input must NOT hijack active swatch #1'
-    );
-    assert.equal(
-      await page.getByTestId('palette-swatch-2').getAttribute('aria-pressed'),
-      'false',
-      'Swatch #2 must remain unselected after typing "2" in gallery-search-input'
-    );
+    try {
+      // Verify typing '2hfp' inside Gallery search <input> does NOT trigger swatch, Hint, Fullscreen, or Preview shortcuts
+      await page.getByTestId('topbar-settings-btn').click();
+      await page.getByTestId('settings-tab-create').click();
+      const gallerySearchInput = page.getByTestId('gallery-search-input');
+      await gallerySearchInput.waitFor({ state: 'visible', timeout: 5000 });
+      await gallerySearchInput.focus();
+      await page.keyboard.type('2hfp');
+      await page.waitForFunction(
+        () => document.querySelector('[data-testid="gallery-search-input"]')?.value === '2hfp',
+        undefined,
+        { timeout: 3000 }
+      );
+      await gallerySearchInput.fill('');
+      await page.keyboard.press('Escape');
+      await page.getByTestId('settings-modal-close').waitFor({ state: 'hidden', timeout: 3000 });
 
-    // Active canvas keyboard '2' selects swatch #2
-    await page.keyboard.press('2');
-    await page.waitForFunction(
-      () => document.querySelector('[data-testid="palette-swatch-2"]')?.getAttribute('aria-pressed') === 'true',
-      undefined,
-      { timeout: 3000 }
-    );
-    assert.equal(
-      await page.getByTestId('palette-swatch-2').getAttribute('aria-pressed'),
-      'true',
-      'Expected keyboard "2" on active canvas to select swatch #2'
-    );
+      assert.equal(
+        await page.getByTestId('palette-swatch-1').getAttribute('aria-pressed'),
+        'true',
+        'Typing "2hfp" inside gallery-search-input must NOT hijack active swatch #1'
+      );
+      assert.equal(
+        await page.getByTestId('palette-swatch-2').getAttribute('aria-pressed'),
+        'false',
+        'Swatch #2 must remain unselected after typing "2hfp" in gallery-search-input'
+      );
+      assert.equal(
+        await page.getByTestId('topbar-preview-btn').getAttribute('aria-label'),
+        'Show Original Preview',
+        'Typing "p" inside gallery-search-input must NOT toggle original preview mode'
+      );
+      assert.equal(
+        await page.getByTestId('puzzle-canvas').getAttribute('data-hint-region-id'),
+        null,
+        'Typing "h" inside gallery-search-input must NOT activate a hint region'
+      );
+      assert.equal(
+        await page.evaluate(() => window.__capyFullscreenCalls || 0),
+        0,
+        'Typing "f" inside gallery-search-input must NOT invoke requestFullscreen'
+      );
+
+      // Synthetic modifier chords (Ctrl+F, Meta+P, Alt+H, Ctrl+H) and key-repeat events must be suppressed
+      await page.evaluate(() => {
+        const suppressedEvents = [
+          { key: 'f', ctrlKey: true },
+          { key: 'p', metaKey: true },
+          { key: 'h', altKey: true },
+          { key: 'h', ctrlKey: true },
+          { key: 'h', repeat: true },
+          { key: 'f', repeat: true },
+          { key: 'p', repeat: true },
+        ];
+        for (const init of suppressedEvents) {
+          window.dispatchEvent(new KeyboardEvent('keydown', { bubbles: true, cancelable: true, ...init }));
+        }
+      });
+      assert.equal(
+        await page.getByTestId('topbar-preview-btn').getAttribute('aria-label'),
+        'Show Original Preview',
+        'Modifier chords and key-repeat "p" must NOT toggle original preview mode'
+      );
+      assert.equal(
+        await page.getByTestId('puzzle-canvas').getAttribute('data-hint-region-id'),
+        null,
+        'Modifier chords and key-repeat "h" must NOT activate a hint region'
+      );
+      assert.equal(
+        await page.evaluate(() => window.__capyFullscreenCalls || 0),
+        0,
+        'Modifier chords and key-repeat "f" must NOT invoke requestFullscreen'
+      );
+
+      // 'p' / 'P' toggles original preview mode and cleanly restores puzzle view
+      await page.keyboard.press('p');
+      await page.waitForFunction(
+        () =>
+          document.querySelector('[data-testid="topbar-preview-btn"]')?.getAttribute('aria-label') ===
+          'Return to Puzzle',
+        undefined,
+        { timeout: 3000 }
+      );
+      assert.equal(
+        await page.getByTestId('topbar-preview-btn').getAttribute('aria-label'),
+        'Return to Puzzle',
+        'Expected keyboard "p" to enter Original Preview mode'
+      );
+      await page.keyboard.press('P');
+      await page.waitForFunction(
+        () =>
+          document.querySelector('[data-testid="topbar-preview-btn"]')?.getAttribute('aria-label') ===
+          'Show Original Preview',
+        undefined,
+        { timeout: 3000 }
+      );
+      assert.equal(
+        await page.getByTestId('topbar-preview-btn').getAttribute('aria-label'),
+        'Show Original Preview',
+        'Expected keyboard "P" to restore Puzzle view'
+      );
+
+      // 'h' triggers hint highlight, swatch '2' clears it, and 'H' triggers a new hint highlight
+      await page.keyboard.press('h');
+      await page.waitForFunction(
+        () => /^\d+$/.test(document.querySelector('[data-testid="puzzle-canvas"]')?.getAttribute('data-hint-region-id') || ''),
+        undefined,
+        { timeout: 3000 }
+      );
+      const hintAfterLowerH = await page.getByTestId('puzzle-canvas').getAttribute('data-hint-region-id');
+      assert.match(
+        hintAfterLowerH || '',
+        /^\d+$/,
+        `Expected keyboard "h" to set numeric data-hint-region-id, got "${hintAfterLowerH}"`
+      );
+
+      // Active canvas keyboard '2' selects swatch #2 and clears prior hint highlight
+      await page.keyboard.press('2');
+      await page.waitForFunction(
+        () =>
+          document.querySelector('[data-testid="palette-swatch-2"]')?.getAttribute('aria-pressed') === 'true' &&
+          document.querySelector('[data-testid="puzzle-canvas"]')?.getAttribute('data-hint-region-id') === null,
+        undefined,
+        { timeout: 3000 }
+      );
+      assert.equal(
+        await page.getByTestId('palette-swatch-2').getAttribute('aria-pressed'),
+        'true',
+        'Expected keyboard "2" on active canvas to select swatch #2'
+      );
+      assert.equal(
+        await page.getByTestId('puzzle-canvas').getAttribute('data-hint-region-id'),
+        null,
+        'Selecting swatch #2 must clear the previous hint highlight'
+      );
+
+      await page.keyboard.press('H');
+      await page.waitForFunction(
+        () => /^\d+$/.test(document.querySelector('[data-testid="puzzle-canvas"]')?.getAttribute('data-hint-region-id') || ''),
+        undefined,
+        { timeout: 3000 }
+      );
+      const hintAfterUpperH = await page.getByTestId('puzzle-canvas').getAttribute('data-hint-region-id');
+      assert.match(
+        hintAfterUpperH || '',
+        /^\d+$/,
+        `Expected keyboard "H" to set numeric data-hint-region-id, got "${hintAfterUpperH}"`
+      );
+
+      // 'f' invokes fullscreen toggle safely even when requestFullscreen rejects (zero pageerror)
+      await page.keyboard.press('f');
+      await page.waitForFunction(
+        () => (window.__capyFullscreenCalls || 0) === 1,
+        undefined,
+        { timeout: 3000 }
+      );
+      assert.equal(
+        await page.evaluate(() => window.__capyFullscreenCalls || 0),
+        1,
+        'Expected keyboard "f" to invoke document.documentElement.requestFullscreen once'
+      );
+    } finally {
+      await page.evaluate(() => {
+        if (window.__capyOrigReqFsDesc) {
+          Object.defineProperty(document.documentElement, 'requestFullscreen', window.__capyOrigReqFsDesc);
+        } else {
+          delete document.documentElement.requestFullscreen;
+        }
+        delete window.__capyOrigReqFsDesc;
+        delete window.__capyFullscreenCalls;
+      });
+    }
 
     // '+' zooms in above 1.0x (press twice so there is ample horizontal pan headroom)
     await page.keyboard.press('+');
