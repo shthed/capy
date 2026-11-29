@@ -80,6 +80,8 @@
   --capy-replay-bottom-raised: calc(7.125rem + var(--capy-ui-extra-bottom));
   --capy-fab-bottom: calc(5.5rem + var(--capy-ui-extra-bottom));
   --capy-fab-bottom-raised: calc(7.125rem + var(--capy-ui-extra-bottom));
+  --capy-fab-bottom-selecting: calc(10.5rem + var(--capy-ui-extra-bottom));
+  --capy-fab-bottom-selecting-raised: calc(11.25rem + var(--capy-ui-extra-bottom));
   --capy-fab-bottom-replaying: calc(12.25rem + var(--capy-ui-extra-bottom));
   --capy-fab-bottom-replaying-raised: calc(13.875rem + var(--capy-ui-extra-bottom));
   --capy-fab-bottom-completed-replaying: calc(11.5rem + var(--capy-ui-extra-bottom));
@@ -87,6 +89,8 @@
 }
 @media (min-width: 640px) {
   [data-ui-boosted="true"] {
+    --capy-fab-bottom-selecting: calc(7.5rem + var(--capy-ui-extra-bottom));
+    --capy-fab-bottom-selecting-raised: calc(8.25rem + var(--capy-ui-extra-bottom));
     --capy-fab-bottom-replaying: calc(9.75rem + var(--capy-ui-extra-bottom));
     --capy-fab-bottom-replaying-raised: calc(11.375rem + var(--capy-ui-extra-bottom));
     --capy-fab-bottom-completed-replaying: calc(5.25rem + var(--capy-ui-extra-bottom));

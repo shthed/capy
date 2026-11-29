@@ -1150,7 +1150,7 @@ export const App: React.FC = () => {
       />
 
       {/* Floating Action Controls (Undo, Redo, Replay, Zoom, Paint Mode) */}
-      {viewProps.showActiveHud && !isRegionSelectionMode && (
+      {viewProps.showActiveHud && (
         <FloatingActions
           isPaintMode={settings.isPaintMode}
           showZoomButtons={settings.showZoomButtons}
@@ -1162,6 +1162,7 @@ export const App: React.FC = () => {
           showUndo={isUndoEnabled}
           isCompleted={isCompleted}
           isReplaying={isReplaying}
+          isRegionSelectionMode={isRegionSelectionMode}
           onUndo={handleFloatingUndo}
           onRedo={handleFloatingRedo}
           onLongPressUndo={handleLongPressUndo}

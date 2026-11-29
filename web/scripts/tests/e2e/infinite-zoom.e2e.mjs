@@ -449,11 +449,26 @@ async function readPuzzleSummary(page, snapId) {
 }
 
 async function dismissFeatureOfferIfVisible(page) {
+  const banner = page.getByTestId('feature-offer-banner');
   const offerDismissBtn = page.getByTestId('feature-offer-dismiss-btn');
-  if ((await offerDismissBtn.count()) > 0 && (await offerDismissBtn.first().isVisible())) {
+  for (let i = 0; i < 5; i++) {
+    if ((await offerDismissBtn.count()) === 0 || !(await offerDismissBtn.first().isVisible())) {
+      break;
+    }
+    const prevOfferId = await banner.first().getAttribute('data-offer-id');
     await offerDismissBtn.first().click();
-    await page.getByTestId('feature-offer-banner').waitFor({ state: 'hidden', timeout: 3000 });
+    await page.waitForFunction(
+      (prevId) => {
+        const el = document.querySelector('[data-testid="feature-offer-banner"]');
+        return !el || el.getAttribute('data-offer-id') !== prevId;
+      },
+      prevOfferId,
+      { timeout: 3000 }
+    );
     await waitForAnimationFrames(page, 1);
+  }
+  if ((await banner.count()) > 0) {
+    await banner.waitFor({ state: 'hidden', timeout: 3000 });
   }
 }
 
@@ -1435,6 +1450,28 @@ async function runStage1(ctx) {
         page.getByTestId('region-selection-confirm-btn'),
         '360x780 region-selection-confirm-btn'
       );
+      // Verify Paint Mode toggle remains visible & unoccluded above minimized bar while Undo stays hidden
+      const paintModeBtn = page.getByTestId('paint-mode-btn');
+      await paintModeBtn.waitFor({ state: 'visible', timeout: 3000 });
+      const paintBtnBox = await assertInsideViewport(
+        page,
+        paintModeBtn,
+        '360x780 LargeText PaintMode FAB during region selection'
+      );
+      await assertMinTouchTarget(paintModeBtn, '360x780 paint-mode-btn during selection');
+      assert.ok(
+        paintBtnBox.y >= headerBox.y + headerBox.height - 1,
+        '360x780 paint-mode-btn must not collide with GameTopBar header during selection'
+      );
+      assert.ok(
+        paintBtnBox.y + paintBtnBox.height <= selBarBox.y + 1,
+        `360x780 paint-mode-btn (bottom=${(paintBtnBox.y + paintBtnBox.height).toFixed(1)}) must sit cleanly above minimized RegionSelectionBar (top=${selBarBox.y.toFixed(1)})`
+      );
+      assert.equal(
+        await page.locator('[data-testid="undo-btn"]').count(),
+        0,
+        '360x780: painting undo-btn should stay hidden during region selection'
+      );
       // Verify 1-tap Guide drawer expands & collapses cleanly inside viewport
       await promptToggle.click();
       await page.getByTestId('infinite-zoom-in-prompt-input').waitFor({ state: 'visible', timeout: 3000 });
@@ -1740,7 +1777,36 @@ async function runStage2(ctx) {
     await switchBtn.click();
     await switchBtn.waitFor({ state: 'hidden', timeout: 3000 });
 
-    // Clear and select touching pair A + B
+    // Clear, toggle Paint Mode ON, and verify drag-to-select sweeps touching pair A -> B
+    await page.getByTestId('region-selection-clear-btn').click();
+    const paintModeBtn = page.getByTestId('paint-mode-btn');
+    await paintModeBtn.waitFor({ state: 'visible', timeout: 3000 });
+    await paintModeBtn.click();
+    assert.equal(
+      await paintModeBtn.getAttribute('aria-pressed'),
+      'true',
+      'Stage 2: Paint Mode toggle should activate while selecting regions'
+    );
+    await page.mouse.move(a.clientX, a.clientY);
+    await page.mouse.down();
+    await page.mouse.move(b.clientX, b.clientY, { steps: 10 });
+    await page.mouse.up();
+    await page.waitForFunction(
+      () => {
+        const txt = document.querySelector('[data-testid="region-selection-bar"]')?.innerText || '';
+        const match = txt.match(/(\d+)\s+regions?\s+selected/);
+        return Boolean(match && Number(match[1]) >= 2);
+      },
+      { timeout: 3000 }
+    );
+    await paintModeBtn.click();
+    assert.equal(
+      await paintModeBtn.getAttribute('aria-pressed'),
+      'false',
+      'Stage 2: Paint Mode toggle should deactivate cleanly while selecting regions'
+    );
+
+    // Clear and select exact touching pair A + B via tap
     await page.getByTestId('region-selection-clear-btn').click();
     await page.mouse.click(a.clientX, a.clientY);
     await page.waitForFunction(
