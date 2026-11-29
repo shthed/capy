@@ -876,10 +876,10 @@ export function usePaintController(params: UsePaintControllerParams) {
   );
 
   const triggerHint = useCallback(
-    (colorId?: number) => {
+    (colorId?: number): boolean => {
       const cur = liveCoopRef.current;
       const curPuzzle = cur.puzzle;
-      if (!curPuzzle) return;
+      if (!curPuzzle) return false;
 
       const targetColor = colorId ?? cur.activeColorId;
       const target = selectHintTargetRegion(
@@ -888,7 +888,7 @@ export function usePaintController(params: UsePaintControllerParams) {
         cur.filledRegionIds,
         visibleRegionIdsRef.current
       );
-      if (!target) return;
+      if (!target) return false;
 
       if (colorId !== undefined && cur.activeColorId !== colorId) {
         liveCoopRef.current = { ...cur, activeColorId: colorId };
@@ -899,6 +899,7 @@ export function usePaintController(params: UsePaintControllerParams) {
       hintsUsedInSessionRef.current += 1;
       setHintRegionId(target.id);
       markTutorialActionTried('hint');
+      return true;
     },
     [liveCoopRef, markTutorialActionTried, setActiveColorId, setHintRegionId, visibleRegionIdsRef]
   );

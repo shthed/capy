@@ -32,7 +32,7 @@ on:
         type: boolean
         default: false
       run_e2e:
-        description: 'Force Playwright E2E run even for non-main branches'
+        description: 'Force full Playwright E2E run even for non-main branches'
         required: false
         type: boolean
         default: false
@@ -63,6 +63,8 @@ jobs:
       is_main_sync: ${{ steps.target.outputs.is_main_sync }}
       is_draft: ${{ steps.target.outputs.is_draft }}
       has_web_changes: ${{ steps.target.outputs.has_web_changes }}
+      has_e2e_changes: ${{ steps.target.outputs.has_e2e_changes }}
+      e2e_mode: ${{ steps.target.outputs.e2e_mode }}
       checkout_ref: ${{ steps.target.outputs.checkout_ref }}
     steps:
       - name: Determine deployment target
@@ -80,6 +82,7 @@ jobs:
             const branchFromPayload = context.payload?.pull_request?.head?.ref;
             const branch = branchInput || branchFromPayload || context.ref.replace('refs/heads/', '');
             const allowWithoutPr = String(allowWithoutPrInput).toLowerCase() === 'true';
+            const runE2e = String(inputs.run_e2e).toLowerCase() === 'true';
 
             if (!branch) {
               core.setFailed('Branch name is required');
@@ -106,8 +109,25 @@ jobs:
               }
             }
 
+            const WEB_RUNTIME_EXACT_FILES = new Set([
+              'web/index.html',
+              'web/package.json',
+              'web/package-lock.json',
+              'web/vite.config.ts',
+              'web/tsconfig.json',
+            ]);
+            const isWebRuntimeFile = (filename) =>
+              typeof filename === 'string' &&
+              (filename.startsWith('web/src/') ||
+                filename.startsWith('web/public/') ||
+                WEB_RUNTIME_EXACT_FILES.has(filename));
+            const isE2eFile = (filename) =>
+              typeof filename === 'string' &&
+              (filename.startsWith('web/scripts/tests/e2e/') || filename === 'web/scripts/test.mjs');
+
             let isDocsOnlyPr = false;
             let hasWebChanges = true;
+            let hasE2eChanges = false;
             if (isPullRequest && prNumber) {
               try {
                 const files = await github.paginate(github.rest.pulls.listFiles, {
@@ -127,9 +147,11 @@ jobs:
                       f.filename === 'LICENSE'
                   );
                 hasWebChanges =
-                  files.length === 0 ||
-                  files.some((f) => typeof f?.filename === 'string' && f.filename.startsWith('web/'));
+                  files.length === 0 || files.some((f) => isWebRuntimeFile(f?.filename));
+                hasE2eChanges =
+                  files.length === 0 || files.some((f) => isE2eFile(f?.filename));
               } catch (error) {
+                hasE2eChanges = true;
                 core.warning(`Failed to inspect PR changed files for #${prNumber}: ${error.message}`);
               }
             } else if (context.eventName === 'push') {
@@ -148,9 +170,8 @@ jobs:
                   });
                   const changedFiles = Array.isArray(pushCmp?.files) ? pushCmp.files : null;
                   if (changedFiles && changedFiles.length > 0 && changedFiles.length < 300) {
-                    hasWebChanges = changedFiles.some(
-                      (f) => typeof f?.filename === 'string' && f.filename.startsWith('web/')
-                    );
+                    hasWebChanges = changedFiles.some((f) => isWebRuntimeFile(f?.filename));
+                    hasE2eChanges = changedFiles.some((f) => isE2eFile(f?.filename));
                   }
                 } catch (error) {
                   core.warning(`Failed to inspect push changed files (${beforeSha}...${context.sha}): ${error.message}`);
@@ -347,12 +368,39 @@ jobs:
               }
             }
 
+            let e2eMode = 'skip';
+            if (!shouldSkip && !isMainSync) {
+              if (isPullRequest) {
+                if (!isDraftPr) {
+                  if (baseRef === 'main') {
+                    e2eMode = 'full';
+                  } else if (baseRef === 'beta') {
+                    if (hasE2eChanges) {
+                      e2eMode = 'full';
+                    } else if (hasWebChanges) {
+                      e2eMode = 'smoke';
+                    }
+                  }
+                }
+              } else if (context.eventName === 'push') {
+                if (context.ref === 'refs/heads/main' && (hasWebChanges || hasE2eChanges)) {
+                  e2eMode = 'full';
+                }
+              } else if (context.eventName === 'workflow_dispatch') {
+                if (targetDir === '.' || runE2e) {
+                  e2eMode = 'full';
+                }
+              }
+            }
+
             const summaryLines = [
               `Branch: ${branch}`,
               `Checkout ref: ${checkoutRef}`,
               prNumber ? `PR: #${prNumber}` : 'PR: none found',
               `Target directory: ${targetDir}`,
               `Has web changes: ${hasWebChanges}`,
+              `Has E2E changes: ${hasE2eChanges}`,
+              `E2E mode: ${e2eMode}`,
               `Preview URL (Web): ${previewUrl}`,
               `Android APK URL: ${previewUrl}capy.apk`,
             ];
@@ -375,6 +423,8 @@ jobs:
             core.setOutput('is_main_sync', isMainSync ? 'true' : 'false');
             core.setOutput('is_draft', isDraftPr ? 'true' : 'false');
             core.setOutput('has_web_changes', hasWebChanges ? 'true' : 'false');
+            core.setOutput('has_e2e_changes', hasE2eChanges ? 'true' : 'false');
+            core.setOutput('e2e_mode', e2eMode);
             core.setOutput('checkout_ref', checkoutRef);
 
             core.summary.addRaw(summaryLines.join('\n')).write();
@@ -511,7 +561,7 @@ jobs:
   e2e_release_gate:
     name: Playwright E2E
     needs: [prepare, build]
-    if: needs.prepare.outputs.skip != 'true' && needs.prepare.outputs.is_main_sync != 'true' && needs.build.result == 'success' && ((github.event_name == 'push' && github.ref == 'refs/heads/main' && needs.prepare.outputs.has_web_changes == 'true') || (github.event_name == 'workflow_dispatch' && (needs.prepare.outputs.target_dir == '.' || github.event.inputs.run_e2e == 'true')) || (github.event_name == 'pull_request' && needs.prepare.outputs.is_draft != 'true' && (github.base_ref == 'main' || (github.base_ref == 'beta' && needs.prepare.outputs.has_web_changes == 'true'))))
+    if: needs.prepare.outputs.skip != 'true' && needs.prepare.outputs.is_main_sync != 'true' && needs.build.result == 'success' && (needs.prepare.outputs.e2e_mode == 'smoke' || needs.prepare.outputs.e2e_mode == 'full')
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
@@ -568,16 +618,24 @@ jobs:
             fi
           fi
 
-      - name: Run Parallel Headless Chromium E2E Suite
+      - name: Run Headless Chromium E2E Suite (${{ needs.prepare.outputs.e2e_mode }})
         working-directory: web
         env:
+          E2E_MODE: ${{ needs.prepare.outputs.e2e_mode }}
           VITE_GOOGLE_CLIENT_ID: ${{ vars.VITE_GOOGLE_CLIENT_ID }}
           VITE_MICROSOFT_CLIENT_ID: ${{ vars.VITE_MICROSOFT_CLIENT_ID }}
           VITE_APPLE_CLIENT_ID: ${{ vars.VITE_APPLE_CLIENT_ID }}
           VITE_APPLE_CLOUDKIT_CONTAINER: ${{ vars.VITE_APPLE_CLOUDKIT_CONTAINER }}
           VITE_APPLE_CLOUDKIT_API_TOKEN: ${{ vars.VITE_APPLE_CLOUDKIT_API_TOKEN }}
           CAPY_ANDROID_SHA256_CERT_FINGERPRINTS: ${{ vars.CAPY_ANDROID_SHA256_CERT_FINGERPRINTS }}
-        run: npm run test:e2e -- --workers=4
+        run: |
+          if [ "${E2E_MODE}" = "smoke" ]; then
+            echo "Running fast smoke E2E suite (boot + gameplay)..."
+            npm run test:e2e:smoke
+          else
+            echo "Running full parallel E2E suite (10 suites, 24 stages, workers=4)..."
+            npm run test:e2e -- --workers=4
+          fi
 
   deploy_preview:
     name: Deploy Preview
@@ -836,7 +894,7 @@ jobs:
   deploy:
     name: Deploy Pages
     needs: [prepare, build, android_build, e2e_release_gate]
-    if: always() && github.event.repository.has_pages == true && needs.prepare.result == 'success' && needs.prepare.outputs.skip != 'true' && needs.prepare.outputs.is_main_sync != 'true' && needs.prepare.outputs.target_dir == '.' && needs.build.result == 'success' && needs.android_build.result == 'success' && (needs.e2e_release_gate.result == 'success' || (needs.prepare.outputs.has_web_changes == 'false' && needs.e2e_release_gate.result == 'skipped')) && (github.event_name != 'pull_request' || (github.event.pull_request.user.login != 'dependabot[bot]' && github.event.pull_request.head.repo.full_name == github.repository))
+    if: always() && github.event.repository.has_pages == true && needs.prepare.result == 'success' && needs.prepare.outputs.skip != 'true' && needs.prepare.outputs.is_main_sync != 'true' && needs.prepare.outputs.target_dir == '.' && needs.build.result == 'success' && needs.android_build.result == 'success' && (needs.e2e_release_gate.result == 'success' || (needs.prepare.outputs.e2e_mode == 'skip' && needs.e2e_release_gate.result == 'skipped')) && (github.event_name != 'pull_request' || (github.event.pull_request.user.login != 'dependabot[bot]' && github.event.pull_request.head.repo.full_name == github.repository))
     runs-on: ubuntu-latest
     timeout-minutes: 10
     environment:

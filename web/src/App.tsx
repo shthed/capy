@@ -33,6 +33,7 @@ import { FloatingActions } from './components/FloatingActions';
 import { buildUnifiedRegionIndex } from './engine/UnifiedPuzzleLayers';
 import {
   focusInfiniteZoomProviderSelect,
+  InfiniteZoomToasts,
   InfiniteZoomToolbarButton,
   RegionSelectionBar,
   resolveActiveInfiniteZoomDisplay,
@@ -208,12 +209,9 @@ export const App: React.FC = () => {
   const exitTutorialReplayRef = useRef<() => void>(() => {});
   const clearUndoSubdivisionRef = useRef<() => void>(() => {});
   const beforeSnapshotResetOrSwitchRef = useRef<() => void>(() => {});
-  const handleClearUndoSubdivisionBridge = useCallback(() => {
-    clearUndoSubdivisionRef.current();
-  }, []);
-  const handleBeforeSnapshotResetOrSwitchBridge = useCallback(() => {
-    beforeSnapshotResetOrSwitchRef.current();
-  }, []);
+  const handleClearUndoSubdivisionBridge = useCallback(() => clearUndoSubdivisionRef.current(), []);
+  const handleBeforeSnapshotResetOrSwitchBridge = useCallback(() => beforeSnapshotResetOrSwitchRef.current(), []);
+  const triggerHintShortcutRef = useRef<() => boolean>(() => false);
 
   useEffect(() => {
     StorageService.requestPersistentStorageOnce();
@@ -504,6 +502,32 @@ export const App: React.FC = () => {
     handleOpenTimelineReplay(undoStackRef.current);
   }, [handleOpenTimelineReplay, undoStackRef]);
 
+  const handleTopBarTogglePreview = useCallback(() => {
+    dismissPostLoadReplayIfAwaiting();
+    markTutorialActionTried('peek_fullscreen');
+    const nextPreview = !isPreviewModeRef.current;
+    isPreviewModeRef.current = nextPreview;
+    if (
+      nextPreview &&
+      showTutorialRef.current &&
+      TUTORIAL_STEPS[tutorialStepRef.current]?.key === 'peek_fullscreen'
+    ) {
+      tutorialTriggeredPreviewRef.current = true;
+    } else if (!nextPreview) {
+      tutorialTriggeredPreviewRef.current = false;
+    }
+    setIsPreviewMode(nextPreview);
+  }, [
+    dismissPostLoadReplayIfAwaiting,
+    isPreviewModeRef,
+    markTutorialActionTried,
+    showTutorialRef,
+    tutorialStepRef,
+    tutorialTriggeredPreviewRef,
+  ]);
+
+  const handleViewportHintShortcut = useCallback(() => triggerHintShortcutRef.current(), []);
+
   // 5. Viewport, Fullscreen & Keyboard Shortcuts Controller
   const {
     visibleColorIds, visibleColorIdsRef, visibleRegionIdsRef, visibleNestedColorIds, isFullscreen,
@@ -533,6 +557,8 @@ export const App: React.FC = () => {
     handleRedo,
     dismissPostLoadReplayIfAwaiting,
     markTutorialActionTried,
+    onTriggerHintShortcut: handleViewportHintShortcut,
+    onTogglePreviewShortcut: handleTopBarTogglePreview,
   });
 
   // 6. Paint, Custom Palette, Hints & Session Stats Controller
@@ -577,6 +603,23 @@ export const App: React.FC = () => {
     markTutorialActionTried,
     onPaintCommitted: handleClearUndoSubdivisionBridge,
   });
+
+  const handleHintShortcut = useCallback((): boolean => {
+    const cur = liveCoopRef.current;
+    const curPuzzle = cur.puzzle;
+    if (!curPuzzle || cur.filledRegionIds.size >= curPuzzle.regions.length) {
+      return false;
+    }
+    const didTrigger = triggerHint();
+    if (didTrigger && isReplayingRef.current) {
+      exitReplay();
+    }
+    return didTrigger;
+  }, [exitReplay, isReplayingRef, triggerHint]);
+
+  useIsomorphicLayoutEffect(() => {
+    triggerHintShortcutRef.current = handleHintShortcut;
+  }, [handleHintShortcut]);
 
   // 7. Snapshot Library, Sample Loader, Detail Tile & Export/Import Controller
   const {
@@ -801,30 +844,6 @@ export const App: React.FC = () => {
   });
 
   // Memoized UI Composition Callbacks
-  const handleTopBarTogglePreview = useCallback(() => {
-    dismissPostLoadReplayIfAwaiting();
-    markTutorialActionTried('peek_fullscreen');
-    const nextPreview = !isPreviewModeRef.current;
-    isPreviewModeRef.current = nextPreview;
-    if (
-      nextPreview &&
-      showTutorialRef.current &&
-      TUTORIAL_STEPS[tutorialStepRef.current]?.key === 'peek_fullscreen'
-    ) {
-      tutorialTriggeredPreviewRef.current = true;
-    } else if (!nextPreview) {
-      tutorialTriggeredPreviewRef.current = false;
-    }
-    setIsPreviewMode(nextPreview);
-  }, [
-    dismissPostLoadReplayIfAwaiting,
-    isPreviewModeRef,
-    markTutorialActionTried,
-    showTutorialRef,
-    tutorialStepRef,
-    tutorialTriggeredPreviewRef,
-  ]);
-
   const handleOpenSettings = useCallback(() => {
     setSettingsInitialTab(undefined);
     setShowSettings(true);
@@ -1383,69 +1402,16 @@ export const App: React.FC = () => {
         zIndexClass={spotlightState.zIndexClass}
       />
 
-      {undoSubdivisionState && !isRegionSelectionMode && (
-        <div
-          role="status"
-          data-testid="undo-subdivision-toast"
-          className="fixed left-1/2 -translate-x-1/2 z-[55] max-w-sm w-[calc(100%-1.5rem)] bg-slate-900/95 border border-sky-400/60 text-slate-100 px-3.5 py-2.5 rounded-xl shadow-2xl flex items-center justify-between gap-3 text-xs backdrop-blur-md"
-          style={{
-            bottom: `calc(${
-              settings.raisePaletteDock
-                ? 'var(--capy-replay-bottom-raised, 6.25rem)'
-                : 'var(--capy-replay-bottom, 4.625rem)'
-            } + var(--sab, 0px))`,
-          }}
-        >
-          <span className="font-semibold text-sky-200 truncate">
-            {undoSubdivisionState.operationKind === 'zoom-out'
-              ? `Extended borders (+${undoSubdivisionState.addedRegionCount} regions)`
-              : `Added ${undoSubdivisionState.addedRegionCount} detail regions`}
-          </span>
-          <div className="flex items-center gap-1.5 flex-shrink-0">
-            <button
-              type="button"
-              data-testid="undo-subdivision-btn"
-              onClick={() => void handleUndoSubdivision()}
-              className="px-2.5 py-1 rounded-lg bg-sky-400 hover:bg-sky-300 text-slate-950 text-xs font-extrabold cursor-pointer"
-            >
-              {undoSubdivisionState.operationKind === 'zoom-out' ? 'Undo Extend' : 'Undo Split'}
-            </button>
-            <button
-              type="button"
-              aria-label="Dismiss Infinite Zoom notice"
-              onClick={clearUndoSubdivision}
-              className="px-2 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 text-xs font-semibold cursor-pointer"
-            >
-              Done
-            </button>
-          </div>
-        </div>
-      )}
-
-      {infiniteZoomError && !guidedHandoffSession && (
-        <div
-          role="alert"
-          data-testid="infinite-zoom-error-toast"
-          className="fixed left-1/2 -translate-x-1/2 z-[56] max-w-md w-[calc(100%-1.5rem)] bg-red-950/95 border border-red-500/60 text-red-100 px-3.5 py-2.5 rounded-xl shadow-2xl flex items-start justify-between gap-3 text-xs backdrop-blur-md"
-          style={{
-            bottom: `calc(${
-              settings.raisePaletteDock
-                ? 'var(--capy-replay-bottom-raised, 6.25rem)'
-                : 'var(--capy-replay-bottom, 4.625rem)'
-            } + var(--sab, 0px))`,
-          }}
-        >
-          <span className="leading-snug break-words">{infiniteZoomError.message}</span>
-          <button
-            type="button"
-            data-testid="infinite-zoom-error-dismiss"
-            onClick={clearInfiniteZoomError}
-            className="shrink-0 px-2.5 py-1 rounded-lg bg-red-500/20 hover:bg-red-500/30 text-red-100 text-xs font-semibold cursor-pointer"
-          >
-            Dismiss
-          </button>
-        </div>
-      )}
+      <InfiniteZoomToasts
+        raisePaletteDock={settings.raisePaletteDock}
+        undoSubdivisionState={undoSubdivisionState}
+        isRegionSelectionMode={isRegionSelectionMode}
+        onUndoSubdivision={() => void handleUndoSubdivision()}
+        onClearUndoSubdivision={clearUndoSubdivision}
+        errorMessage={infiniteZoomError?.message ?? null}
+        isGuidedHandoffOpen={Boolean(guidedHandoffSession)}
+        onClearError={clearInfiniteZoomError}
+      />
 
       <GuidedGeminiHandoffModal
         isOpen={Boolean(guidedHandoffSession) && !showSettings}

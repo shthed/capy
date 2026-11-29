@@ -1734,3 +1734,92 @@ export const InfiniteZoomCreateCard: React.FC<InfiniteZoomCreateCardProps> = ({
     </div>
   );
 };
+
+export interface InfiniteZoomToastsProps {
+  raisePaletteDock: boolean;
+  undoSubdivisionState: { operationKind: 'zoom-in' | 'zoom-out'; addedRegionCount: number } | null;
+  isRegionSelectionMode: boolean;
+  onUndoSubdivision: () => void;
+  onClearUndoSubdivision: () => void;
+  errorMessage: string | null;
+  isGuidedHandoffOpen: boolean;
+  onClearError: () => void;
+}
+
+export const InfiniteZoomToasts: React.FC<InfiniteZoomToastsProps> = React.memo(
+  ({
+    raisePaletteDock,
+    undoSubdivisionState,
+    isRegionSelectionMode,
+    onUndoSubdivision,
+    onClearUndoSubdivision,
+    errorMessage,
+    isGuidedHandoffOpen,
+    onClearError,
+  }) => {
+    const bottomStyle = {
+      bottom: `calc(${
+        raisePaletteDock
+          ? 'var(--capy-replay-bottom-raised, 6.25rem)'
+          : 'var(--capy-replay-bottom, 4.625rem)'
+      } + var(--sab, 0px))`,
+    };
+
+    return (
+      <>
+        {undoSubdivisionState && !isRegionSelectionMode && (
+          <div
+            role="status"
+            data-testid="undo-subdivision-toast"
+            className="fixed left-1/2 -translate-x-1/2 z-[55] max-w-sm w-[calc(100%-1.5rem)] bg-slate-900/95 border border-sky-400/60 text-slate-100 px-3.5 py-2.5 rounded-xl shadow-2xl flex items-center justify-between gap-3 text-xs backdrop-blur-md"
+            style={bottomStyle}
+          >
+            <span className="font-semibold text-sky-200 truncate">
+              {undoSubdivisionState.operationKind === 'zoom-out'
+                ? `Extended borders (+${undoSubdivisionState.addedRegionCount} regions)`
+                : `Added ${undoSubdivisionState.addedRegionCount} detail regions`}
+            </span>
+            <div className="flex items-center gap-1.5 flex-shrink-0">
+              <button
+                type="button"
+                data-testid="undo-subdivision-btn"
+                onClick={onUndoSubdivision}
+                className="px-2.5 py-1 rounded-lg bg-sky-400 hover:bg-sky-300 text-slate-950 text-xs font-extrabold cursor-pointer"
+              >
+                {undoSubdivisionState.operationKind === 'zoom-out' ? 'Undo Extend' : 'Undo Split'}
+              </button>
+              <button
+                type="button"
+                aria-label="Dismiss Infinite Zoom notice"
+                onClick={onClearUndoSubdivision}
+                className="px-2 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 text-xs font-semibold cursor-pointer"
+              >
+                Done
+              </button>
+            </div>
+          </div>
+        )}
+
+        {errorMessage && !isGuidedHandoffOpen && (
+          <div
+            role="alert"
+            data-testid="infinite-zoom-error-toast"
+            className="fixed left-1/2 -translate-x-1/2 z-[56] max-w-md w-[calc(100%-1.5rem)] bg-red-950/95 border border-red-500/60 text-red-100 px-3.5 py-2.5 rounded-xl shadow-2xl flex items-start justify-between gap-3 text-xs backdrop-blur-md"
+            style={bottomStyle}
+          >
+            <span className="leading-snug break-words">{errorMessage}</span>
+            <button
+              type="button"
+              data-testid="infinite-zoom-error-dismiss"
+              onClick={onClearError}
+              className="shrink-0 px-2.5 py-1 rounded-lg bg-red-500/20 hover:bg-red-500/30 text-red-100 text-xs font-semibold cursor-pointer"
+            >
+              Dismiss
+            </button>
+          </div>
+        )}
+      </>
+    );
+  }
+);
+

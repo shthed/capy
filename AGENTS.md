@@ -48,7 +48,7 @@ Capy is a multi-platform color-by-number suite (`https://github.com/shthed/capy`
 - **On-Demand Loading**: Load [`PROJECT.md`](./PROJECT.md) or [`DEV.md`](./DEV.md) plus only the subsystem `.md` needed for the task—never all guides upfront.
 - **Search Before Sliced Reads**: Run `rg` first, then `view_file` narrow ranges (`<= 150` lines). Batch independent reads/edits in parallel.
 - **Subagent Isolation**: Delegate broad multi-file surveys (5+ files) and independent PR reviews to `research` subagents (`Model: 'inherit'`, `Workspace: 'inherit'`); do 1--3 file lookups directly.
-- **Fast Local Verification**: Run the base check (`npm run test:sanity && npm run lint && npm run build && npm run test:unit`) plus targeted `npm run test:e2e -- --suite=<affected>` or `npm run test:e2e:smoke` (`~20s`) for `beta` PRs (reserving full `npm run test:e2e` for cross-cutting UI/state changes or `beta -> main` promotions). Pure `.md` PRs pass CI in `< 2s` (`npm run test:sanity`).
+- **Fast Local & Tiered CI Verification**: Base check (`test:sanity && lint && build && test:unit`, `~22s`; `~15s` unit-only for pure logic/edge-case loops). During dev iterations, run `npm run test:e2e:smoke` (`~20s`) or only the single directly affected suite (`--suite=<affected>`); reserve multi-suite E2E for one pre-push pass and full 10-suite `npm run test:e2e` for `beta -> main` promotions or `web/scripts/tests/e2e/` edits. In CI, docs-only PRs pass in `< 2s`, unit-test/sanity-only PRs skip browser E2E, standard runtime-web `beta` PRs run `smoke` (`~20s`), and `main` / E2E-harness PRs run full 4-worker E2E (`~105s`).
 
 ---
 
@@ -56,11 +56,11 @@ Capy is a multi-platform color-by-number suite (`https://github.com/shthed/capy`
 
 Base web check (`cd web`): `npm run test:sanity && npm run lint && npm run build && npm run test:unit`. Always sync [`DEV.md`](./DEV.md), [`ROADMAP.md`](./ROADMAP.md) (if priorities shift), and drop a `.changelog/` fragment (compiled into [`CHANGELOG.md`](./CHANGELOG.md) on release).
 
-- **UI & Controls** (`web/src/components/*`, `index.css`): Base check + `npm run test:e2e -- --suite=<affected>` (or `test:e2e:smoke`; `+ gallery:capture` if visual). Sync [`WEB.md`](./WEB.md).
+- **UI & Controls** (`web/src/components/*`, `index.css`): Base check + single directly affected `--suite=<affected>` or `test:e2e:smoke` during dev loops (multi-suite once pre-push if cross-cutting; `+ gallery:capture` if visual). Sync [`WEB.md`](./WEB.md).
 - **Puzzle Worker** (`web/src/engine/*`, `puzzle.worker.ts`): Base check + `npm run test:e2e:smoke`. Sync [`PUZZLE.md`](./PUZZLE.md).
-- **Cloud, Worker & Codec** (`web/src/services/*Cloud*`, `CapyCodec.ts`, `worker/*`, `wrangler.jsonc`): Base check + `npm run test:e2e -- --suite=coop,accessibility` (unit-only if `worker/`-only). Sync [`CLOUD.md`](./CLOUD.md).
+- **Cloud, Worker & Codec** (`web/src/services/*Cloud*`, `CapyCodec.ts`, `worker/*`, `wrangler.jsonc`): Base check + single affected `--suite=coop` or `--suite=accessibility` during dev loops (both once pre-push if cross-cutting; unit-only if `worker/`-only). Sync [`CLOUD.md`](./CLOUD.md).
 - **Android (`:app`)** (`app/src/main/*`, `NativeBridge.ts`): Base check + `./gradlew app:testDebugUnitTest app:assembleDebug` (`+ test:e2e -- --suite=offers` if bridge UI changed). Sync [`APP.md`](./APP.md).
-- **Tests & CI/CD** (`web/scripts/*`, `.github/workflows/*`): Base check (`+ npm run test:e2e` when editing `web/scripts/tests/e2e/`). Sync [`TESTING.md`](./TESTING.md).
+- **Tests & CI/CD** (`web/scripts/*`, `.github/workflows/*`): Base check (unit-only for `web/scripts/tests/unit/`, `web/scripts/*.test.mjs`, or `sanity.mjs`; `+ npm run test:e2e` when editing `web/scripts/tests/e2e/` or `web/scripts/test.mjs`). Sync [`TESTING.md`](./TESTING.md).
 - **Docs & Governance** (`*.md`, `docs/*`): `npm run test:sanity && npm run persona:capyboop -- --dry-run`. Sync affected guides.
 - **Web CLI (`cd web`)**: `npm ci` | `npm run test:sanity` | `npm run lint` | `npm run build` | `npm run test:unit` | `npm run test:e2e:smoke` | `npm run test:e2e` | `npm test` | `npm run changelog:compile` | `npm run persona:capyboop` | `npm run preview` | `npm run gallery:capture` | `npm run generate:samples`.
 - **Android CLI (root)**: `./gradlew app:buildWeb` | `./gradlew app:testDebugUnitTest` | `./gradlew app:assembleDebug`.
