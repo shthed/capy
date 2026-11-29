@@ -3390,7 +3390,12 @@ export const PuzzleCanvas: React.FC<PuzzleCanvasProps> = React.memo(({
       onTouchEnd={handleTouchEnd}
       onTouchCancel={handleTouchEnd}
     >
-      <canvas ref={canvasRef} data-testid="puzzle-canvas" className="block w-full h-full" />
+      <canvas
+        ref={canvasRef}
+        data-testid="puzzle-canvas"
+        data-hint-region-id={hintRegionId !== null ? String(hintRegionId) : undefined}
+        className="block w-full h-full"
+      />
     </div>
   );
 });

@@ -74,7 +74,7 @@
 - **Undo / Redo (`Ctrl+Z` / `Cmd+Z`, `Ctrl+Y` / `Cmd+Shift+Z`)**: Enabled by default in all modes (configurable in **Settings**).
 - **Long-Press Undo**: Opens the interactive **Replay** timeline scrubber (`0.5x`--`20x`) to scrub history or resume from any step.
 - **Preview Eye Button**: Peeks at the original source artwork.
-- **Desktop Keyboard Shortcuts**: `1`--`9` select swatches, `+`/`=` and `-`/`_` zoom, `0` resets the view, Arrow keys or `WASD` pan, and `Escape` closes the active modal or popover. *(Full gesture thresholds and settings live in [`WEB.md`](./WEB.md).)*
+- **Desktop Keyboard Shortcuts**: `1`--`9` select swatches, `H` triggers a hint, `F` toggles fullscreen on web, `P` toggles original artwork preview, `+`/`=` and `-`/`_` zoom, `0` resets the view, Arrow keys or `WASD` pan, and `Escape` closes the active modal or popover. *(Full gesture thresholds and settings live in [`WEB.md`](./WEB.md).)*
 
 ---
 
