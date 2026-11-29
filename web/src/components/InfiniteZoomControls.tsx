@@ -338,8 +338,9 @@ export const InfiniteZoomToolbarButton: React.FC<InfiniteZoomToolbarButtonProps>
     const [prevSettingsOpen, setPrevSettingsOpen] = useState(isSettingsOpen);
     const [sides, setSides] = useState<BorderExtensionSides>(DEFAULT_EXTEND_SIDES);
     const [popoverStyle, setPopoverStyle] = useState<{
+      top?: number;
+      bottom?: number;
       right: number;
-      bottom: number;
       maxWidth: number;
       maxHeight: number;
     } | null>(null);
@@ -413,10 +414,32 @@ export const InfiniteZoomToolbarButton: React.FC<InfiniteZoomToolbarButtonProps>
         const minTop = Math.max(8, Math.ceil(headerBottom) + 6);
         const viewportW = window.innerWidth;
         const viewportH = window.innerHeight;
+        const isTopAnchored = triggerRect.bottom < viewportH * 0.45;
+
+        if (isTopAnchored) {
+          const right = Math.max(
+            8,
+            Math.min(Math.round(viewportW - triggerRect.right), Math.max(8, viewportW - 188))
+          );
+          const maxWidth = Math.min(288, Math.max(180, Math.floor(viewportW - right - 8)));
+          const top = Math.max(minTop, Math.ceil(triggerRect.bottom) + 8);
+          const maxHeight = Math.max(80, Math.floor(viewportH - top - 12));
+          setPopoverStyle((prev) =>
+            prev &&
+            prev.top === top &&
+            prev.bottom === undefined &&
+            prev.right === right &&
+            prev.maxWidth === maxWidth &&
+            prev.maxHeight === maxHeight
+              ? prev
+              : { top, right, maxWidth, maxHeight }
+          );
+          return;
+        }
+
         const rawRight = Math.max(8, Math.round(viewportW - triggerRect.left + 8));
         const right = Math.min(rawRight, Math.max(8, viewportW - 188));
         const maxWidth = Math.min(288, Math.max(180, Math.floor(viewportW - right - 8)));
-
         const triggerFlushBottom = Math.max(8, Math.round(viewportH - triggerRect.bottom));
         const measuredHeight = popoverRef.current ? popoverRef.current.scrollHeight : 220;
         const spaceAboveTriggerBottom = viewportH - triggerFlushBottom - minTop;
@@ -428,8 +451,9 @@ export const InfiniteZoomToolbarButton: React.FC<InfiniteZoomToolbarButtonProps>
 
         setPopoverStyle((prev) =>
           prev &&
-          prev.right === right &&
+          prev.top === undefined &&
           prev.bottom === bottom &&
+          prev.right === right &&
           prev.maxWidth === maxWidth &&
           prev.maxHeight === maxHeight
             ? prev
@@ -477,14 +501,16 @@ export const InfiniteZoomToolbarButton: React.FC<InfiniteZoomToolbarButtonProps>
             popoverStyle
               ? {
                   right: `${popoverStyle.right}px`,
-                  bottom: `${popoverStyle.bottom}px`,
+                  ...(popoverStyle.top !== undefined
+                    ? { top: `${popoverStyle.top}px` }
+                    : { bottom: `${popoverStyle.bottom ?? 72}px` }),
                   maxWidth: `${popoverStyle.maxWidth}px`,
                   maxHeight: `${popoverStyle.maxHeight}px`,
                 }
               : {
-                  right: '4.5rem',
-                  bottom: '4.5rem',
-                  maxWidth: 'min(18rem, calc(100vw - 5.25rem))',
+                  right: '0.75rem',
+                  top: '4rem',
+                  maxWidth: 'min(18rem, calc(100vw - 1.5rem))',
                   maxHeight: 'calc(100dvh - 5rem)',
                 }
           }
@@ -625,7 +651,7 @@ export const InfiniteZoomToolbarButton: React.FC<InfiniteZoomToolbarButtonProps>
       ) : null;
 
     return (
-      <div className="relative flex items-center justify-end">
+      <div className="relative flex items-center justify-center">
         <button
           ref={triggerRef}
           type="button"
@@ -640,15 +666,15 @@ export const InfiniteZoomToolbarButton: React.FC<InfiniteZoomToolbarButtonProps>
             setReopenAfterSettings(false);
             setIsOpen((prev) => !prev);
           }}
-          className={`capy-fab-btn inline-flex items-center justify-center min-w-[44px] min-h-[44px] p-2.5 rounded-full shadow-xl backdrop-blur-md border transition-all ${
+          className={`capy-topbar-icon-btn inline-flex items-center justify-center min-w-[38px] min-h-[38px] sm:min-w-[40px] sm:min-h-[40px] p-2 rounded-full shadow-lg backdrop-blur-md border transition-all ${
             disabled
               ? 'bg-slate-900/45 text-slate-500 border-slate-800/50 cursor-not-allowed'
               : isOpen
-                ? 'bg-sky-500 text-slate-950 border-sky-300 ring-2 ring-sky-400/50 cursor-pointer'
-                : 'bg-slate-900/90 text-sky-300 border-sky-400/50 hover:bg-slate-800 active:scale-95 cursor-pointer'
+                ? 'bg-sky-500/25 text-sky-300 border-sky-400/70 ring-1 ring-sky-400 cursor-pointer'
+                : 'bg-slate-900/80 text-sky-300 border-sky-400/50 hover:bg-slate-800/80 active:scale-95 cursor-pointer'
           }`}
         >
-          <Sparkles size={18} />
+          <Sparkles className="w-[18px] h-[18px]" />
         </button>
 
         {popoverNode && typeof document !== 'undefined'

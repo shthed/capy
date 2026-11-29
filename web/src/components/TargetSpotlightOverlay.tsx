@@ -124,14 +124,7 @@ export const TUTORIAL_STEP_TARGETS: Record<TutorialStepKey, SpotlightTargetSpec[
   ],
   create_gallery: [
     {
-      selector: '[data-testid="topbar-upload-btn"]',
-      fallbackSelector: '[data-testid="topbar-settings-btn"]',
-      padding: 3,
-      borderRadius: 9999,
-    },
-    {
       selector: '[data-testid="topbar-settings-btn"]',
-      optional: true,
       padding: 3,
       borderRadius: 9999,
     },
@@ -312,8 +305,7 @@ export const FEATURE_OFFER_TARGETS: Record<FeatureOfferId, SpotlightTargetSpec[]
   ],
   photo_upload: [
     {
-      selector: '[data-testid="topbar-upload-btn"]',
-      fallbackSelector: '[data-testid="topbar-settings-btn"]',
+      selector: '[data-testid="topbar-settings-btn"]',
       padding: 3,
       borderRadius: 9999,
     },

@@ -1040,7 +1040,30 @@ export const App: React.FC = () => {
         parentPuzzleDirection={parentSave?.zoomTree?.direction ?? null}
         childPuzzleTitle={childSave?.title ?? null}
         releaseChannelBadge={releaseChannelInfo.badgeLabel}
-        onPickImage={handlePickImage}
+        infiniteZoomSlot={
+          viewProps.showActiveHud && !isRegionSelectionMode && !(isReplaying && isReplayPlaying) ? (
+            <InfiniteZoomToolbarButton
+              disabled={isInfiniteZoomDisabled}
+              disabledReason={infiniteZoomDisabledReason}
+              sourceWidth={
+                puzzle?.width ?? (sourceImage ? sourceImage.naturalWidth || sourceImage.width : 0)
+              }
+              sourceHeight={
+                puzzle?.height ??
+                (sourceImage ? sourceImage.naturalHeight || sourceImage.height : 0)
+              }
+              prompt={infiniteZoomPrompt}
+              provider={settings.infiniteZoomProvider}
+              model={activeInfiniteZoomModel}
+              guidedAiApp={settings.guidedAiApp}
+              onPromptChange={setInfiniteZoomPrompt}
+              onEnterSelectionMode={() => handleEnterRegionSelectionMode()}
+              onConfirmExtendBorders={handleConfirmExtendBorders}
+              onOpenProviderSettings={handleOpenInfiniteZoomProviderSettings}
+              isSettingsOpen={showSettings}
+            />
+          ) : null
+        }
         onTogglePreview={handleTopBarTogglePreview}
         onToggleFullscreen={handleToggleFullscreen}
         onOpenSettings={handleOpenSettings}
@@ -1126,7 +1149,7 @@ export const App: React.FC = () => {
         onRegionSelectDragAdd={handleRegionSelectDragAdd}
       />
 
-      {/* Floating Action Controls (Undo, Redo, Infinite Zoom, Replay, Zoom, Paint Mode) */}
+      {/* Floating Action Controls (Undo, Redo, Replay, Zoom, Paint Mode) */}
       {viewProps.showActiveHud && (
         <FloatingActions
           isPaintMode={settings.isPaintMode}
@@ -1139,7 +1162,6 @@ export const App: React.FC = () => {
           showUndo={isUndoEnabled}
           isCompleted={isCompleted}
           isReplaying={isReplaying}
-          isReplayPlaying={isReplayPlaying}
           onUndo={handleFloatingUndo}
           onRedo={handleFloatingRedo}
           onLongPressUndo={handleLongPressUndo}
@@ -1148,30 +1170,6 @@ export const App: React.FC = () => {
           onZoomIn={handleZoomIn}
           onZoomOut={handleZoomOut}
           onResetView={handleResetView}
-          infiniteZoomSlot={
-            !isRegionSelectionMode ? (
-              <InfiniteZoomToolbarButton
-                disabled={isInfiniteZoomDisabled}
-                disabledReason={infiniteZoomDisabledReason}
-                sourceWidth={
-                  puzzle?.width ?? (sourceImage ? sourceImage.naturalWidth || sourceImage.width : 0)
-                }
-                sourceHeight={
-                  puzzle?.height ??
-                  (sourceImage ? sourceImage.naturalHeight || sourceImage.height : 0)
-                }
-                prompt={infiniteZoomPrompt}
-                provider={settings.infiniteZoomProvider}
-                model={activeInfiniteZoomModel}
-                guidedAiApp={settings.guidedAiApp}
-                onPromptChange={setInfiniteZoomPrompt}
-                onEnterSelectionMode={() => handleEnterRegionSelectionMode()}
-                onConfirmExtendBorders={handleConfirmExtendBorders}
-                onOpenProviderSettings={handleOpenInfiniteZoomProviderSettings}
-                isSettingsOpen={showSettings}
-              />
-            ) : null
-          }
         />
       )}
 

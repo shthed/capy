@@ -4,7 +4,6 @@ import {
   CornerUpLeft,
   Eye,
   EyeOff,
-  ImagePlus,
   Maximize2,
   Minimize2,
   Settings,
@@ -27,7 +26,7 @@ interface GameTopBarProps {
   parentPuzzleDirection?: InfiniteZoomDirection | null;
   childPuzzleTitle?: string | null;
   releaseChannelBadge?: string | null;
-  onPickImage: () => void;
+  infiniteZoomSlot?: React.ReactNode;
   onTogglePreview: () => void;
   onToggleFullscreen?: () => void;
   onOpenSettings: () => void;
@@ -51,7 +50,7 @@ export const GameTopBar: React.FC<GameTopBarProps> = React.memo(({
   parentPuzzleDirection,
   childPuzzleTitle,
   releaseChannelBadge,
-  onPickImage,
+  infiniteZoomSlot,
   onTogglePreview,
   onToggleFullscreen,
   onOpenSettings,
@@ -257,17 +256,8 @@ export const GameTopBar: React.FC<GameTopBarProps> = React.memo(({
           </button>
         )}
 
-        {/* Pick Image Button */}
-        <button
-          type="button"
-          data-testid="topbar-upload-btn"
-          onClick={onPickImage}
-          title="Load New Photo or Artwork"
-          aria-label="Load New Photo or Artwork"
-          className="capy-topbar-icon-btn inline-flex items-center justify-center min-w-[38px] min-h-[38px] sm:min-w-[40px] sm:min-h-[40px] p-2 rounded-full bg-slate-900/80 text-slate-200 border border-slate-700/60 shadow-lg backdrop-blur-md hover:bg-slate-800/80 transition-all active:scale-95 cursor-pointer"
-        >
-          <ImagePlus className="w-[18px] h-[18px]" />
-        </button>
+        {/* Infinite Zoom Tools Button */}
+        {infiniteZoomSlot}
 
         {/* Settings Button */}
         <button

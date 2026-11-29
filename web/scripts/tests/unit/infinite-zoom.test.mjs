@@ -7764,6 +7764,7 @@ async function testClusterE_CodecStorageIsolationBridge(
 // ===========================================================================
 async function testClusterF_UiSsrAndControllerHelpers(
   floatingMod,
+  topBarMod,
   controlsMod,
   modalMod,
   controllerMod,
@@ -7774,42 +7775,44 @@ async function testClusterF_UiSsrAndControllerHelpers(
   const React = (await import('react')).default;
   const { renderToStaticMarkup } = await import('react-dom/server');
 
-  // F1. FloatingActions Sparkles visibility: !(isReplaying && isReplayPlaying) across all 5 states
-  const renderFloating = (overrides) =>
+  // F1. GameTopBar hosts infiniteZoomSlot in place of topbar-upload-btn; FloatingActions keeps replay-btn clean
+  const renderTopBar = (overrides) =>
     renderToStaticMarkup(
-      React.createElement(floatingMod.FloatingActions, {
-        isPaintMode: false,
-        showZoomButtons: false,
-        raiseDock: true,
-        onTogglePaintMode: () => {},
-        onZoomIn: () => {},
-        onZoomOut: () => {},
-        onStartReplay: () => {},
+      React.createElement(topBarMod.GameTopBar, {
+        activeTitle: 'Capy Forest',
+        progressPercentage: 100,
+        isPreviewMode: false,
+        isCompleted: true,
+        onTogglePreview: () => {},
+        onOpenSettings: () => {},
+        onOpenSaves: () => {},
         infiniteZoomSlot: React.createElement('button', { 'data-testid': 'infinite-zoom-slot-marker' }, 'IZ'),
         ...overrides,
       })
     );
 
-  // 1. Completed + idle -> Sparkles VISIBLE & replay-btn present
-  const m1 = renderFloating({ isCompleted: true, isReplaying: false, isReplayPlaying: false });
-  assert.equal(m1.includes('infinite-zoom-slot-marker'), true, 'Sparkles must stay visible on completed puzzle when replay is idle');
-  assert.equal(m1.includes('data-testid="replay-btn"'), true);
+  const tbWithSlot = renderTopBar({});
+  assert.equal(tbWithSlot.includes('infinite-zoom-slot-marker'), true, 'GameTopBar must render infiniteZoomSlot');
+  assert.equal(tbWithSlot.includes('topbar-upload-btn'), false, 'GameTopBar must omit removed topbar-upload-btn');
 
-  // 2. Completed + paused replay -> Sparkles STILL VISIBLE
-  const m2 = renderFloating({ isCompleted: true, isReplaying: true, isReplayPlaying: false });
-  assert.equal(m2.includes('infinite-zoom-slot-marker'), true, 'Sparkles must stay visible on completed puzzle when replay is paused');
+  const tbHidden = renderTopBar({ infiniteZoomSlot: null });
+  assert.equal(tbHidden.includes('infinite-zoom-slot-marker'), false, 'GameTopBar must hide slot when null');
+  assert.equal(tbHidden.includes('topbar-upload-btn'), false);
 
-  // 3. Completed + actively playing replay -> Sparkles HIDDEN
-  const m3 = renderFloating({ isCompleted: true, isReplaying: true, isReplayPlaying: true });
-  assert.equal(m3.includes('infinite-zoom-slot-marker'), false, 'Sparkles must hide while replay is actively playing');
-
-  // 4. Incomplete + actively playing replay -> Sparkles HIDDEN
-  const m4 = renderFloating({ isCompleted: false, isReplaying: true, isReplayPlaying: true });
-  assert.equal(m4.includes('infinite-zoom-slot-marker'), false);
-
-  // 5. Incomplete + idle -> Sparkles VISIBLE
-  const m5 = renderFloating({ isCompleted: false, isReplaying: false, isReplayPlaying: false });
-  assert.equal(m5.includes('infinite-zoom-slot-marker'), true);
+  const floatingCompleted = renderToStaticMarkup(
+    React.createElement(floatingMod.FloatingActions, {
+      isPaintMode: false,
+      showZoomButtons: false,
+      raiseDock: true,
+      isCompleted: true,
+      isReplaying: false,
+      onTogglePaintMode: () => {},
+      onZoomIn: () => {},
+      onZoomOut: () => {},
+      onStartReplay: () => {},
+    })
+  );
+  assert.equal(floatingCompleted.includes('data-testid="replay-btn"'), true);
 
   // F2. InfiniteZoomControls pure helpers
   assert.deepEqual(controlsMod.DEFAULT_EXTEND_SIDES, { top: true, bottom: true, left: true, right: true });
@@ -17490,6 +17493,7 @@ export async function runInfiniteZoomUnitTests(ctxOrVite) {
     puzzleCanvasMod,
     controllerMod,
     floatingMod,
+    topBarMod,
     controlsMod,
     modalMod,
     paletteDockMod,
@@ -17519,6 +17523,7 @@ export async function runInfiniteZoomUnitTests(ctxOrVite) {
     vite.ssrLoadModule('/src/components/PuzzleCanvas.tsx'),
     vite.ssrLoadModule('/src/hooks/useInfiniteZoomController.ts'),
     vite.ssrLoadModule('/src/components/FloatingActions.tsx'),
+    vite.ssrLoadModule('/src/components/GameTopBar.tsx'),
     vite.ssrLoadModule('/src/components/InfiniteZoomControls.tsx'),
     vite.ssrLoadModule('/src/components/GuidedGeminiHandoffModal.tsx'),
     vite.ssrLoadModule('/src/components/PaletteDock.tsx'),
@@ -17560,6 +17565,7 @@ export async function runInfiniteZoomUnitTests(ctxOrVite) {
   );
   await testClusterF_UiSsrAndControllerHelpers(
     floatingMod,
+    topBarMod,
     controlsMod,
     modalMod,
     controllerMod,

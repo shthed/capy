@@ -1352,9 +1352,19 @@ async function runStage1(ctx) {
       // Check TopBar lanes on 360x780 + Large Text
       await assertTopBarLanesNonOverlapping(page, '360x780 LargeText TopBar');
 
-      // Check Infinite Zoom toolbar popover & touch targets
+      // Check Infinite Zoom top-bar trigger & dropdown popover
       const sparklesBtn = page.getByTestId('infinite-zoom-menu-btn');
-      await assertMinTouchTarget(sparklesBtn, '360x780 infinite-zoom-menu-btn');
+      assert.equal(
+        await page.getByTestId('topbar-upload-btn').count(),
+        0,
+        'Top bar photo upload button must be replaced by Infinite Zoom button'
+      );
+      assert.equal(
+        await page.locator('[data-testid="topbar-right-lane"] [data-testid="infinite-zoom-menu-btn"]').count(),
+        1,
+        'Infinite Zoom button must live in GameTopBar right lane'
+      );
+      await assertMinTouchTarget(sparklesBtn, '360x780 infinite-zoom-menu-btn', 38);
       await sparklesBtn.click();
       const popover = page.locator('[role="dialog"][aria-label="Infinite Zoom Controls"]');
       await popover.waitFor({ state: 'visible', timeout: 3000 });
@@ -1494,7 +1504,7 @@ async function runStage1(ctx) {
 
       // Verify Infinite Zoom popover on 640x360 (1.0x)
       const sparklesBtn = page.getByTestId('infinite-zoom-menu-btn');
-      await assertMinTouchTarget(sparklesBtn, '640x360 infinite-zoom-menu-btn');
+      await assertMinTouchTarget(sparklesBtn, '640x360 infinite-zoom-menu-btn', 38);
       await sparklesBtn.click();
       const popover = page.locator('[role="dialog"][aria-label="Infinite Zoom Controls"]');
       await popover.waitFor({ state: 'visible', timeout: 3000 });
