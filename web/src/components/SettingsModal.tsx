@@ -1,4 +1,5 @@
 import React, { useEffect, useId, useRef, useState } from 'react';
+import { useFocusTrap } from '../hooks/useFocusTrap';
 import { SafeLocalStore } from '../services/storage/SafeLocalStore';
 import { LAST_SETTINGS_TAB_KEY } from '../services/storage/StorageKeys';
 import { GeneratorConfig } from '../types';
@@ -43,7 +44,6 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   const { settings, isFullscreen, onUpdateSettings, onToggleFullscreen } = preferences;
   const dialogTitleId = useId();
   const dialogRef = useRef<HTMLDivElement | null>(null);
-  const previouslyFocusedRef = useRef<HTMLElement | null>(null);
   const prevIsOpenRef = useRef<boolean>(false);
   const cancelRenameRef = useRef<(() => boolean) | null>(null);
   const onTabOpenedRef = useRef(onTabOpened);
@@ -55,23 +55,15 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   const [localConfig, setLocalConfig] = useState<GeneratorConfig>(settings.generatorConfig);
   const [isStorageAnalyzerOpen, setIsStorageAnalyzerOpen] = useState(false);
 
-  // Resync unsaved Create config and capture/restore keyboard focus across open/close transitions
+  useFocusTrap(dialogRef, {
+    isOpen,
+    paused: isStorageAnalyzerOpen,
+  });
+
+  // Resync unsaved Create config when modal transitions from closed to open
   useEffect(() => {
     if (isOpen && !prevIsOpenRef.current) {
       setLocalConfig(settings.generatorConfig);
-      previouslyFocusedRef.current =
-        document.activeElement instanceof HTMLElement ? document.activeElement : null;
-      requestAnimationFrame(() => {
-        if (dialogRef.current && !dialogRef.current.contains(document.activeElement)) {
-          dialogRef.current.focus();
-        }
-      });
-    } else if (!isOpen && prevIsOpenRef.current) {
-      const prevEl = previouslyFocusedRef.current;
-      previouslyFocusedRef.current = null;
-      if (prevEl && prevEl.isConnected) {
-        prevEl.focus();
-      }
     }
     prevIsOpenRef.current = isOpen;
   }, [isOpen, settings.generatorConfig]);
