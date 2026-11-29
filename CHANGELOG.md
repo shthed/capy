@@ -1,4 +1,24 @@
-### 3.1.6 - 2026-11-27 (Production, Beta)
+### 3.2.0 - 2026-11-29 (Production, Beta)
+
+- [#700](../../pull/700) Recover gracefully from Android WebView renderer crashes or low-memory terminations by recreating the WebView cleanly (with a 2-per-minute loop guard and Tap to reload fallback) instead of closing the app
+- [#701](../../pull/701) Protect local puzzle progress from cross-device clock skew during cloud sync by applying a 10-minute tolerance window before deleting saves for remote tombstones
+- [#703](../../pull/703) Ensure two-device cloud sync converges cleanly after clock-skew tombstone recovery by bumping re-uploaded timestamps above cleared tombstones and dropping superseded peer tombstones
+- [#709](../../pull/709) Expand Playwright E2E and unit test coverage across `.capy` roundtrip imports, 2-finger pinch-to-zoom, custom color editing, live Create regeneration, organic puzzle completion, BYOC provider switching, and local WebSocket Co-op sync while decomposing large E2E stages into modular helpers
+- [#702](../../pull/702) Harden Playwright E2E reliability, scheduling, and hygiene with non-destructive Replay preservation, deterministic Auto-Loop and Follow Painting checks, finite CSS animation waits, leak-proof context and drag wrappers, calibrated 4-worker weights, and cleaner test selectors
+- [#698](../../pull/698) Enforce the 8 KB body size cap while streaming /api/feedback requests so oversized payloads without Content-Length abort early with HTTP 413
+- [#694](../../pull/694) Align Capy Paint sitemap and canonical privacy policy URL with Cloudflare extensionless /privacy-policy (HTTP 200) and mirror the strict script-src none CSP header on /privacy-policy
+- [#690](../../pull/690) Target Android 17 (API 37), add Google Play foldable screenshots (1:1, 4:3, and 10:16), and verify foldable and multi-window live-resize continuity in automated tests
+- [#713](../../pull/713) Add H, F, and P desktop keyboard shortcuts to trigger hints, toggle fullscreen on web, and toggle original artwork preview without hijacking browser modifier shortcuts or text inputs
+- [#712](../../pull/712) Add Tab and Shift+Tab keyboard focus trapping and focus restoration across Settings, Browser Storage, and Color Picker modals
+- [#711](../../pull/711) Pin all 69 GitHub Actions workflow references to immutable 40-character commit SHAs with version comments and add an automated CI test preventing unpinned action tags
+- [#699](../../pull/699) Prevent premature PWA update reloads by waiting up to 5 seconds for the waiting service worker to clear before fallback reloading, with a 10-second hard cap
+- [#704](../../pull/704) Require an active service worker controller before the 5-second PWA update fallback reloads, waiting up to the 10-second hard cap on uncontrolled clients
+- [#710](../../pull/710) Raise Android minimum supported version to Android 8.0 (API 26) so every supported device receives WebView renderer crash recovery, Safe Browsing, atomic NIO backup saves, and modern hardware haptics
+- [#705](../../pull/705) Add a Save PNG button in the Saves tab share and print bar to download or share the active colored artwork as a full-resolution PNG image across Web and Android
+- [#715](../../pull/715) Speed up CI and local development by skipping browser E2E on unit-test-only PRs, running fast smoke E2E on standard beta PRs, reserving full 4-worker E2E for main releases and E2E harness changes, and documenting fast E2E verification guidelines
+- [#695](../../pull/695) Smoothly pan and zoom the canvas with a brief focus ring whenever you Undo or Redo so you can immediately see which region changed
+
+### 3.1.6 - 2026-11-27
 
 - [#679](../../pull/679) Fix Playwright E2E `getStableBoundingBox` CSS-transition and tutorial auto-advance timing races that caused intermittent timeouts during 4-worker parallel CI runs
 - [#686](../../pull/686) Reduce idle memory and background activity by lazily allocating optional puzzle canvas buffers, terminating idle generation workers, and pausing background animation and local co-op heartbeat loops when tabs are hidden
