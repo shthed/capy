@@ -37,7 +37,6 @@ import androidx.activity.SystemBarStyle
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.annotation.RequiresApi
 import androidx.core.graphics.scale
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
@@ -316,9 +315,7 @@ class MainActivity : ComponentActivity() {
                 builtInZoomControls = false
                 displayZoomControls = false
                 textZoom = 100
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                    safeBrowsingEnabled = true
-                }
+                safeBrowsingEnabled = true
             }
 
             addJavascriptInterface(bridge, "CapyAndroid")
@@ -459,7 +456,6 @@ class MainActivity : ComponentActivity() {
                     Log.e(TAG, "WebView error loading ${request.url}: ${error.description} (code: ${error.errorCode})")
                 }
 
-                @RequiresApi(Build.VERSION_CODES.O)
                 override fun onRenderProcessGone(
                     view: WebView,
                     detail: RenderProcessGoneDetail,

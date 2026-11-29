@@ -266,8 +266,10 @@ export async function runAndroidManifestTests({ projectRoot, logUnitStart, logUn
       );
     }
     const compileSdkMatch = androidBuildGradle.match(/compileSdk\s*=\s*(\d+)/);
+    const minSdkMatch = androidBuildGradle.match(/minSdk\s*=\s*(\d+)/);
     const targetSdkMatch = androidBuildGradle.match(/targetSdk\s*=\s*(\d+)/);
     assert.ok(compileSdkMatch && Number(compileSdkMatch[1]) >= 37, 'app/build.gradle.kts compileSdk must be >= 37');
+    assert.ok(minSdkMatch && Number(minSdkMatch[1]) >= 26, 'app/build.gradle.kts minSdk must be >= 26');
     assert.ok(targetSdkMatch && Number(targetSdkMatch[1]) >= 37, 'app/build.gradle.kts targetSdk must be >= 37');
     assert.equal(
       /isMinifyEnabled\s*=\s*true/.test(androidBuildGradle) &&
