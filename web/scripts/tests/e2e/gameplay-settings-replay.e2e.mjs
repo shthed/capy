@@ -266,6 +266,73 @@ export async function runGameplaySettingsReplayE2e(ctx) {
       `SettingsModal aria-labelledby must resolve to a non-empty heading (got '${dialogLabelledByText}')`
     );
 
+    // Tab and Shift+Tab keyboard focus trapping inside SettingsModal
+    const verifyDialogTabWrap = async (dialogSelector, label, { expectInitialInside = true } = {}) => {
+      if (expectInitialInside) {
+        const initialInside = await page.evaluate((sel) => {
+          const dialog = document.querySelector(sel);
+          return Boolean(dialog && dialog.contains(document.activeElement));
+        }, dialogSelector);
+        assert.equal(initialInside, true, `${label}: initial focus must be inside dialog`);
+
+        // Ensure focus starts on dialog shell so first Tab lands on first tabbable control
+        await page.evaluate((sel) => {
+          const dialog = document.querySelector(sel);
+          if (dialog instanceof HTMLElement) dialog.focus({ preventScroll: true });
+        }, dialogSelector);
+      }
+      await page.keyboard.press('Tab');
+      const firstInfo = await page.evaluate((sel) => {
+        const dialog = document.querySelector(sel);
+        const active = document.activeElement;
+        return {
+          inside: Boolean(dialog && active && dialog.contains(active) && active !== dialog),
+          testId: active?.getAttribute('data-testid') || '',
+          tag: active?.tagName || '',
+          text: (active?.textContent || '').trim().slice(0, 40),
+        };
+      }, dialogSelector);
+      assert.equal(firstInfo.inside, true, `${label}: Tab from dialog shell must focus first control inside dialog`);
+
+      // Shift+Tab from first control wraps to last control strictly inside dialog
+      await page.keyboard.press('Shift+Tab');
+      const wrappedLast = await page.evaluate((sel) => {
+        const dialog = document.querySelector(sel);
+        const active = document.activeElement;
+        return {
+          inside: Boolean(dialog && active && dialog.contains(active) && active !== dialog),
+          isHoneypot: active?.getAttribute('name') === 'website',
+          testId: active?.getAttribute('data-testid') || '',
+          tag: active?.tagName || '',
+          text: (active?.textContent || '').trim().slice(0, 40),
+        };
+      }, dialogSelector);
+      assert.equal(wrappedLast.inside, true, `${label}: Shift+Tab from first control must wrap inside dialog`);
+      assert.equal(wrappedLast.isHoneypot, false, `${label}: focus must never land on hidden honeypot input`);
+
+      // Tab from last control wraps back to the first control strictly inside dialog
+      await page.keyboard.press('Tab');
+      const wrappedFirst = await page.evaluate((sel) => {
+        const dialog = document.querySelector(sel);
+        const active = document.activeElement;
+        return {
+          inside: Boolean(dialog && active && dialog.contains(active) && active !== dialog),
+          testId: active?.getAttribute('data-testid') || '',
+          tag: active?.tagName || '',
+          text: (active?.textContent || '').trim().slice(0, 40),
+        };
+      }, dialogSelector);
+      assert.equal(wrappedFirst.inside, true, `${label}: Tab from last control must wrap back inside dialog`);
+      assert.equal(
+        wrappedFirst.testId === firstInfo.testId &&
+          wrappedFirst.tag === firstInfo.tag &&
+          wrappedFirst.text === firstInfo.text,
+        true,
+        `${label}: Tab wrap must return to first control (${JSON.stringify(firstInfo)} vs ${JSON.stringify(wrappedFirst)})`
+      );
+    };
+    await verifyDialogTabWrap('[role="dialog"][aria-modal="true"]', 'SettingsModal (Tab 1)');
+
     // Focus restoration on Escape and Close button
     await page.keyboard.press('Escape');
     await page.getByTestId('settings-modal-tabs').waitFor({ state: 'hidden', timeout: 3000 });
@@ -511,6 +578,9 @@ export async function runGameplaySettingsReplayE2e(ctx) {
         () => /wait a minute|too many/i.test(document.querySelector('[data-testid="feedback-status-banner"]')?.textContent || ''),
         { timeout: 3000 }
       );
+      await verifyDialogTabWrap('[role="dialog"][aria-modal="true"]', 'SettingsModal (About + Feedback)', {
+        expectInitialInside: false,
+      });
     } finally {
       await page.unroute('**/api/feedback');
       await page.getByTestId('about-open-feedback-btn').click();
@@ -701,8 +771,49 @@ export async function runGameplaySettingsReplayE2e(ctx) {
       true,
       `selected-save-action-bar (${savesActionBarBoxInit.y + savesActionBarBoxInit.height}) must appear above saves-share-print-bar (${savesShareBarBoxInit.y})`
     );
+
+    // Stacked modal focus handoff: SettingsModal -> BrowserStorageModal -> Escape -> saves-storage-info-btn -> Escape -> topbar-settings-btn
+    const storageInfoBtn = page.getByTestId('saves-storage-info-btn');
+    await storageInfoBtn.scrollIntoViewIfNeeded();
+    await storageInfoBtn.focus();
+    await storageInfoBtn.click();
+    await page.getByTestId('browser-storage-modal').waitFor({ state: 'visible', timeout: 5000 });
+    await page.waitForFunction(
+      () => {
+        const btn = document.querySelector('[data-testid="storage-close-btn"]');
+        return Boolean(btn && !btn.hasAttribute('disabled'));
+      },
+      null,
+      { timeout: 5000 }
+    );
+    await verifyDialogTabWrap('[data-testid="browser-storage-modal"]', 'BrowserStorageModal (stacked)');
+    await page.keyboard.press('Escape');
+    await page.getByTestId('browser-storage-modal').waitFor({ state: 'hidden', timeout: 5000 });
+    assert.equal(
+      await page.getByTestId('settings-modal-tabs').isVisible(),
+      true,
+      'Closing stacked BrowserStorageModal must keep parent SettingsModal open'
+    );
+    const restoredAfterStorageClose = await page.evaluate(
+      () => document.activeElement?.getAttribute('data-testid') || ''
+    );
+    assert.equal(
+      restoredAfterStorageClose,
+      'saves-storage-info-btn',
+      `Closing stacked BrowserStorageModal must restore focus to saves-storage-info-btn (got "${restoredAfterStorageClose}")`
+    );
+    await verifyDialogTabWrap('[role="dialog"][aria-modal="true"]', 'SettingsModal (after BrowserStorageModal close)');
+
     await page.keyboard.press('Escape');
     await page.getByTestId('saves-list-section').waitFor({ state: 'hidden', timeout: 3000 });
+    const restoredAfterStackedSettingsClose = await page.evaluate(
+      () => document.activeElement?.getAttribute('data-testid') || ''
+    );
+    assert.equal(
+      restoredAfterStackedSettingsClose,
+      'topbar-settings-btn',
+      `Closing SettingsModal after stacked sub-modal handoff must still restore focus to topbar-settings-btn (got "${restoredAfterStackedSettingsClose}")`
+    );
     assert.equal(await page.evaluate(() => localStorage.getItem('capy_last_settings_tab')), '4');
 
     await page.reload({ waitUntil: 'domcontentloaded' });

@@ -567,13 +567,109 @@ export async function runResilienceIsolationE2e(ctx) {
 
         await pickerPage.getByTestId('palette-custom-btn').waitFor({ state: 'visible', timeout: 5000 });
 
-        // 1) Update Swatch # via HEX edit
+        // 0) Keyboard focus trap, mobile zero-scroll-jump & Escape focus restoration on ColorPickerPopover (360x780)
+        const scrollBeforePicker = await pickerPage.evaluate(() => ({
+          scrollY: window.scrollY,
+          scrollX: window.scrollX,
+        }));
+        await pickerPage.getByTestId('palette-custom-btn').focus();
         await pickerPage.getByTestId('palette-custom-btn').click();
         const popover = pickerPage.getByTestId('color-picker-popover');
         await popover.waitFor({ state: 'visible', timeout: 3000 });
         assert.equal(await popover.getAttribute('role'), 'dialog');
         assert.equal(await popover.getAttribute('aria-modal'), 'true');
         assert.equal(await popover.getAttribute('aria-label'), 'Color picker');
+        const initialPickerFocus = await pickerPage.evaluate(() => {
+          const dialog = document.querySelector('[data-testid="color-picker-popover"]');
+          const active = document.activeElement;
+          return {
+            scrollY: window.scrollY,
+            scrollX: window.scrollX,
+            focusedDialogShell: active === dialog,
+            focusedTextInput: active?.tagName === 'INPUT' && active.getAttribute('type') === 'text',
+          };
+        });
+        assert.equal(
+          initialPickerFocus.scrollY,
+          scrollBeforePicker.scrollY,
+          `Opening ColorPickerPopover at 360x780 must not jump scrollY (${scrollBeforePicker.scrollY} -> ${initialPickerFocus.scrollY})`
+        );
+        assert.equal(
+          initialPickerFocus.focusedDialogShell,
+          true,
+          'ColorPickerPopover must initially focus the dialog shell (tabIndex=-1)'
+        );
+        assert.equal(
+          initialPickerFocus.focusedTextInput,
+          false,
+          'ColorPickerPopover must not auto-focus the HEX text input on open (avoids mobile keyboard popup)'
+        );
+
+        const assertPickerTabWrap = async (tabLabel) => {
+          await pickerPage.evaluate(() => {
+            const dialog = document.querySelector('[data-testid="color-picker-popover"]');
+            if (dialog instanceof HTMLElement) dialog.focus({ preventScroll: true });
+          });
+          await pickerPage.keyboard.press('Tab');
+          const firstFocus = await pickerPage.evaluate(() => {
+            const dialog = document.querySelector('[data-testid="color-picker-popover"]');
+            const active = document.activeElement;
+            return {
+              inside: Boolean(dialog && active && dialog.contains(active) && active !== dialog),
+              text: (active?.textContent || '').trim(),
+            };
+          });
+          assert.equal(firstFocus.inside, true, `ColorPickerPopover (${tabLabel}): Tab must focus first control inside dialog`);
+
+          await pickerPage.keyboard.press('Shift+Tab');
+          const wrappedLast = await pickerPage.evaluate(() => {
+            const dialog = document.querySelector('[data-testid="color-picker-popover"]');
+            const active = document.activeElement;
+            return {
+              inside: Boolean(dialog && active && dialog.contains(active) && active !== dialog),
+              connected: Boolean(active?.isConnected),
+            };
+          });
+          assert.equal(
+            wrappedLast.inside && wrappedLast.connected,
+            true,
+            `ColorPickerPopover (${tabLabel}): Shift+Tab from first control must wrap inside dialog`
+          );
+
+          await pickerPage.keyboard.press('Tab');
+          const wrappedBack = await pickerPage.evaluate(() => {
+            const dialog = document.querySelector('[data-testid="color-picker-popover"]');
+            const active = document.activeElement;
+            return {
+              inside: Boolean(dialog && active && dialog.contains(active) && active !== dialog),
+              text: (active?.textContent || '').trim(),
+            };
+          });
+          assert.equal(wrappedBack.inside, true, `ColorPickerPopover (${tabLabel}): Tab from last control must wrap inside dialog`);
+          assert.equal(
+            wrappedBack.text,
+            firstFocus.text,
+            `ColorPickerPopover (${tabLabel}): Tab wrap must return to first control ("${firstFocus.text}" vs "${wrappedBack.text}")`
+          );
+        };
+        await assertPickerTabWrap('Custom Color');
+        await popover.getByRole('button', { name: 'Palette Themes' }).click();
+        await assertPickerTabWrap('Palette Themes');
+        await popover.getByRole('button', { name: 'Custom Color' }).click();
+        await pickerPage.keyboard.press('Escape');
+        await popover.waitFor({ state: 'hidden', timeout: 3000 });
+        const restoredPickerTrigger = await pickerPage.evaluate(
+          () => document.activeElement?.getAttribute('data-testid') || ''
+        );
+        assert.equal(
+          restoredPickerTrigger,
+          'palette-custom-btn',
+          `Closing ColorPickerPopover via Escape must restore focus to palette-custom-btn (got "${restoredPickerTrigger}")`
+        );
+
+        // 1) Update Swatch # via HEX edit
+        await pickerPage.getByTestId('palette-custom-btn').click();
+        await popover.waitFor({ state: 'visible', timeout: 3000 });
         const updateSwatchBtn = popover.getByRole('button', { name: /Update Swatch #/ });
         const updateBtnLabel = (await updateSwatchBtn.innerText()).trim();
         const swatchIdMatch = /Update Swatch #(\d+)/.exec(updateBtnLabel);
