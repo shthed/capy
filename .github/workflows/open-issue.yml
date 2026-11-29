@@ -58,7 +58,7 @@ jobs:
     steps:
       - name: Create, update, or comment on bot-authored issue
         id: open_issue
-        uses: actions/github-script@v9
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9
         env:
           INPUT_ISSUE_NUMBER: ${{ inputs.issue_number }}
           INPUT_TITLE: ${{ inputs.title }}

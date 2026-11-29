@@ -273,10 +273,13 @@ class AndroidTvManifestAndBridgeTest {
 
         val buildGradle = resolveRepoFile("app/build.gradle.kts").readText()
         val compileSdk = Regex("""compileSdk\s*=\s*(\d+)""").find(buildGradle)?.groupValues?.get(1)?.toInt()
+        val minSdk = Regex("""minSdk\s*=\s*(\d+)""").find(buildGradle)?.groupValues?.get(1)?.toInt()
         val targetSdk = Regex("""targetSdk\s*=\s*(\d+)""").find(buildGradle)?.groupValues?.get(1)?.toInt()
         assertNotNull("Expected compileSdk in app/build.gradle.kts", compileSdk)
+        assertNotNull("Expected minSdk in app/build.gradle.kts", minSdk)
         assertNotNull("Expected targetSdk in app/build.gradle.kts", targetSdk)
         assertTrue("Expected compileSdk >= 37, got $compileSdk", compileSdk!! >= 37)
+        assertTrue("Expected minSdk >= 26 for universal API 26+ WebView crash recovery, got $minSdk", minSdk!! >= 26)
         assertTrue("Expected targetSdk >= 37 for Android 17 adaptive compliance, got $targetSdk", targetSdk!! >= 37)
         assertTrue(
             "Release build must keep R8 minification enabled",

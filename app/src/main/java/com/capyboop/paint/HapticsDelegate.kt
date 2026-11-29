@@ -115,7 +115,7 @@ internal class HapticsDelegate(
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
                 val attrs = VibrationAttributes.createForUsage(VibrationAttributes.USAGE_TOUCH)
                 vibrator.vibrate(effect, attrs)
-            } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            } else {
                 val audioAttrs = AudioAttributes.Builder()
                     .setUsage(AudioAttributes.USAGE_ASSISTANCE_SONIFICATION)
                     .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
@@ -137,25 +137,15 @@ internal class HapticsDelegate(
         private fun vibrateOneShot(context: Context, durationMs: Long) {
             val vibrator = getVibrator(context) ?: return
             if (!vibrator.hasVibrator()) return
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                val effect = VibrationEffect.createOneShot(durationMs, VibrationEffect.DEFAULT_AMPLITUDE)
-                vibrateEffectWithTouchAttributes(vibrator, effect)
-            } else {
-                @Suppress("DEPRECATION")
-                vibrator.vibrate(durationMs)
-            }
+            val effect = VibrationEffect.createOneShot(durationMs, VibrationEffect.DEFAULT_AMPLITUDE)
+            vibrateEffectWithTouchAttributes(vibrator, effect)
         }
 
         private fun vibratePattern(context: Context, timings: LongArray) {
             val vibrator = getVibrator(context) ?: return
             if (!vibrator.hasVibrator()) return
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                val effect = VibrationEffect.createWaveform(timings, -1)
-                vibrateEffectWithTouchAttributes(vibrator, effect)
-            } else {
-                @Suppress("DEPRECATION")
-                vibrator.vibrate(timings, -1)
-            }
+            val effect = VibrationEffect.createWaveform(timings, -1)
+            vibrateEffectWithTouchAttributes(vibrator, effect)
         }
     }
 }

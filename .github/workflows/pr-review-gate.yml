@@ -79,7 +79,7 @@ jobs:
     timeout-minutes: 5
     steps:
       - name: Evaluate Strict 100% AI Approval & Auto-Merge State
-        uses: actions/github-script@v9
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9
         env:
           ACTIONS_GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         with:
@@ -1284,7 +1284,7 @@ jobs:
     timeout-minutes: 5
     steps:
       - name: Post bot-authored AI review on ready --base beta or main PRs
-        uses: actions/github-script@v9
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9
         env:
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
         with:

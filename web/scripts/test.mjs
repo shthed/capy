@@ -40,6 +40,7 @@ import { runUndoReplayHooksTests } from './undo-replay-hooks.test.mjs';
 import { runCoopSessionHookTests } from './coop-session-hook.test.mjs';
 import { runCloudSyncControllerHookTests } from './cloud-sync-controller-hook.test.mjs';
 import { runTutorialSnapshotHooksTests } from './tutorial-snapshot-hooks.test.mjs';
+import { runFocusTrapTests } from './focus-trap.test.mjs';
 
 import { E2E_SUITES, runBrowserBasicsSuite } from './tests/e2e/runner.mjs';
 
@@ -183,8 +184,9 @@ async function runCodecAndEngineTests() {
     await runCoopSessionHookTests(vite);
     await runCloudSyncControllerHookTests(vite);
     await runTutorialSnapshotHooksTests(vite);
+    await runFocusTrapTests(vite);
     logUnitPass(
-      '.changelog fragments, compile-changelog.mjs, StorageNamespace, UserSettings, FeatureOffersService, StorageService, Storage Gateway, Browser Storage Analyzer, Provider Domain Hardening, SettingsModal Decomposition, Worker Co-op Security, Engine/Canvas Perf, RegionSegmenter Golden Bit-Identity, App Hooks Quick-Win, Session Restore Pipeline, Undo/Redo & Replay Controller Hooks, Co-op Session Hook, Cloud Sync Controller Hook, Tutorial/Viewport/Paint/Snapshot Hooks & M1 release safety hardening verified.'
+      '.changelog fragments, compile-changelog.mjs, StorageNamespace, UserSettings, FeatureOffersService, StorageService, Storage Gateway, Browser Storage Analyzer, Provider Domain Hardening, SettingsModal Decomposition, Worker Co-op Security, Engine/Canvas Perf, RegionSegmenter Golden Bit-Identity, App Hooks Quick-Win, Session Restore Pipeline, Undo/Redo & Replay Controller Hooks, Co-op Session Hook, Cloud Sync Controller Hook, Tutorial/Viewport/Paint/Snapshot Hooks, Modal Focus Trap & M1 release safety hardening verified.'
     );
 
     await runByocCloudSyncTests(ctx);

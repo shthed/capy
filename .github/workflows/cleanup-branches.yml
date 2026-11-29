@@ -24,13 +24,13 @@ jobs:
       name: github-pages
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           fetch-depth: 1
 
       - name: Check GitHub Pages and gh-pages branch availability
         id: pages_check
-        uses: actions/github-script@v9
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9
         with:
           script: |
             const { data: repo } = await github.rest.repos.get({
@@ -56,14 +56,14 @@ jobs:
 
       - name: Checkout gh-pages branch
         if: steps.pages_check.outputs.can_cleanup_pages == 'true'
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           ref: gh-pages
           path: gh-pages
           fetch-depth: 1
 
       - name: Use Node.js 22
-        uses: actions/setup-node@v7
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7
         with:
           node-version: '22'
 
@@ -146,7 +146,7 @@ jobs:
 
       - name: Upload Pages artifact
         if: steps.pages_check.outputs.can_cleanup_pages == 'true' && steps.sync_pages.outputs.has_changes == 'true'
-        uses: actions/upload-pages-artifact@v5
+        uses: actions/upload-pages-artifact@fc324d3547104276b827a68afc52ff2a11cc49c9 # v5
         with:
           path: gh-pages
           name: github-pages-${{ github.run_attempt }}
@@ -154,7 +154,7 @@ jobs:
 
       - name: Wait for Pages artifact index propagation
         if: steps.pages_check.outputs.can_cleanup_pages == 'true' && steps.sync_pages.outputs.has_changes == 'true'
-        uses: actions/github-script@v9
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9
         env:
           ARTIFACT_NAME: github-pages-${{ github.run_attempt }}
         with:
@@ -187,7 +187,7 @@ jobs:
         if: steps.pages_check.outputs.can_cleanup_pages == 'true' && steps.sync_pages.outputs.has_changes == 'true'
         id: deployment_primary
         continue-on-error: true
-        uses: actions/deploy-pages@v5
+        uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # v5
         with:
           artifact_name: github-pages-${{ github.run_attempt }}
 
@@ -198,6 +198,6 @@ jobs:
       - name: Retry Deploy to GitHub Pages
         if: steps.pages_check.outputs.can_cleanup_pages == 'true' && steps.sync_pages.outputs.has_changes == 'true' && steps.deployment_primary.outcome != 'success'
         id: deployment
-        uses: actions/deploy-pages@v5
+        uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # v5
         with:
           artifact_name: github-pages-${{ github.run_attempt }}

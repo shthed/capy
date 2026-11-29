@@ -565,7 +565,7 @@ export async function runStorageAnalyzerE2e(ctx) {
       'CapyGame capy_game_save_v3 must remain protected'
     );
 
-    // 24d. Escape closes BrowserStorageModal while keeping SettingsModal open
+    // 24d. Tab/Shift+Tab stays inside BrowserStorageModal and Escape restores focus to SettingsModal trigger
     await storagePage.waitForFunction(
       () => {
         const btn = document.querySelector('[data-testid="storage-close-btn"]');
@@ -574,9 +574,43 @@ export async function runStorageAnalyzerE2e(ctx) {
       null,
       { timeout: 5000 }
     );
+    await storagePage.evaluate(() => {
+      const dialog = document.querySelector('[data-testid="browser-storage-modal"]');
+      if (dialog instanceof HTMLElement) dialog.focus({ preventScroll: true });
+    });
+    await storagePage.keyboard.press('Tab');
+    await storagePage.keyboard.press('Shift+Tab');
+    const storageTrapInside = await storagePage.evaluate(() => {
+      const dialog = document.querySelector('[data-testid="browser-storage-modal"]');
+      const active = document.activeElement;
+      return Boolean(dialog && active && dialog.contains(active) && active !== dialog);
+    });
+    assert.equal(
+      storageTrapInside,
+      true,
+      'Tab/Shift+Tab must remain trapped inside BrowserStorageModal'
+    );
     await storagePage.keyboard.press('Escape');
     await storagePage.getByTestId('browser-storage-modal').waitFor({ state: 'hidden', timeout: 5000 });
     await storagePage.getByTestId('settings-modal-close').waitFor({ state: 'visible', timeout: 3000 });
+    const restoredStorageTrigger = await storagePage.evaluate(() => {
+      const settingsDialog = document.querySelector('[role="dialog"][aria-modal="true"]');
+      const active = document.activeElement;
+      return {
+        insideSettings: Boolean(settingsDialog && active && settingsDialog.contains(active)),
+        testId: active?.getAttribute('data-testid') || '',
+      };
+    });
+    assert.equal(
+      restoredStorageTrigger.insideSettings,
+      true,
+      'Closing BrowserStorageModal via Escape must keep focus inside SettingsModal'
+    );
+    assert.equal(
+      restoredStorageTrigger.testId,
+      'saves-storage-info-btn',
+      `Closing BrowserStorageModal via Escape must restore focus to saves-storage-info-btn (got "${restoredStorageTrigger.testId}")`
+    );
     await storagePage.getByTestId('settings-modal-close').click();
     await storagePage.getByTestId('settings-modal-close').waitFor({ state: 'hidden', timeout: 3000 });
 
