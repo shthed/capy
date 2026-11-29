@@ -72,8 +72,9 @@ export function isAllowedOpenRouterCallbackUrl(rawUrl: string): boolean {
 
 /**
  * Builds an OpenRouter OAuth PKCE (`S256`) authorization URL.
- * OpenRouter requires zero client registration or client secret; `state` is returned
- * unchanged as a query parameter on `callback_url` for CSRF verification.
+ * OpenRouter requires zero client registration or client secret and preserves query parameters
+ * embedded on `callback_url` when appending `code=...`, so `state` is embedded directly inside
+ * `callback_url` (and also sent top-level) for airtight CSRF verification on Web and Android.
  */
 export function buildOpenRouterOAuthUrl(params: BuildOpenRouterOAuthUrlParams): string {
   const callbackUrl = params.callbackUrl.trim();
@@ -85,8 +86,10 @@ export function buildOpenRouterOAuthUrl(params: BuildOpenRouterOAuthUrlParams): 
   if (!codeChallenge || !state) {
     throw new Error('OPENROUTER_INVALID_PKCE_PARAMS');
   }
+  const callbackWithState = new URL(callbackUrl);
+  callbackWithState.searchParams.set('state', state);
   const url = new URL(OPENROUTER_AUTH_URL);
-  url.searchParams.set('callback_url', callbackUrl);
+  url.searchParams.set('callback_url', callbackWithState.toString());
   url.searchParams.set('code_challenge', codeChallenge);
   url.searchParams.set('code_challenge_method', 'S256');
   url.searchParams.set('state', state);

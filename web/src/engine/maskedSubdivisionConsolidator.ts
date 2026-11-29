@@ -202,7 +202,11 @@ function hasAdjacentSameColorRegions(
   height: number
 ): boolean {
   if (regions.length <= 1) return false;
-  const colorByRegionId = new Int32Array(regions.length + 1);
+  let maxId = 0;
+  for (let i = 0; i < regions.length; i++) {
+    if (regions[i].id > maxId) maxId = regions[i].id;
+  }
+  const colorByRegionId = new Int32Array(maxId + 1);
   for (let i = 0; i < regions.length; i++) {
     colorByRegionId[regions[i].id] = regions[i].colorId;
   }

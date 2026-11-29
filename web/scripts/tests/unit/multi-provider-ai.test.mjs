@@ -89,7 +89,10 @@ export async function runMultiProviderAiUnitTests(vite) {
     const parsed = new URL(authUrl);
     assert.equal(parsed.origin, 'https://openrouter.ai');
     assert.equal(parsed.pathname, '/auth');
-    assert.equal(parsed.searchParams.get('callback_url'), 'https://capypaint.com/');
+    const embeddedCb = new URL(parsed.searchParams.get('callback_url'));
+    assert.equal(embeddedCb.origin, 'https://capypaint.com');
+    assert.equal(embeddedCb.pathname, '/');
+    assert.equal(embeddedCb.searchParams.get('state'), 'csrf_state_xyz');
     assert.equal(parsed.searchParams.get('code_challenge'), 'challenge_abc_123');
     assert.equal(parsed.searchParams.get('code_challenge_method'), 'S256');
     assert.equal(parsed.searchParams.get('state'), 'csrf_state_xyz');
@@ -114,11 +117,13 @@ export async function runMultiProviderAiUnitTests(vite) {
     let savedKey = '';
     let seenAuthUrl = '';
     let seenAndroidFlag = false;
+    let seenExpectedState = '';
     const connectRes = await openRouterAuthMod.connectOpenRouterWithPkce({
       isAndroid: true,
       awaitCallback: async (opts) => {
         seenAuthUrl = opts.authorizeUrl;
         seenAndroidFlag = Boolean(opts.useAndroidExternalBrowser);
+        seenExpectedState = opts.expectedState;
         return { code: 'android_pkce_code', state: opts.expectedState };
       },
       fetchImpl: async () => makeJsonResponse(200, { key: 'sk-or-v1-android-key' }),
@@ -129,7 +134,9 @@ export async function runMultiProviderAiUnitTests(vite) {
     });
     assert.deepEqual(connectRes, { connected: true });
     assert.equal(seenAndroidFlag, true);
-    assert.equal(new URL(seenAuthUrl).searchParams.get('callback_url'), 'capypaint://oauth/callback');
+    const androidCb = new URL(new URL(seenAuthUrl).searchParams.get('callback_url'));
+    assert.equal(`${androidCb.protocol}//${androidCb.host}${androidCb.pathname}`, 'capypaint://oauth/callback');
+    assert.equal(androidCb.searchParams.get('state'), seenExpectedState);
     assert.equal(savedKey, 'sk-or-v1-android-key');
   }
 

@@ -30,7 +30,7 @@ import { FocusRegionRequest, PuzzleCanvas } from './components/PuzzleCanvas';
 import { GameTopBar } from './components/GameTopBar';
 import { PaletteDock } from './components/PaletteDock';
 import { FloatingActions } from './components/FloatingActions';
-import { buildUnifiedRegionIndex } from './engine/UnifiedPuzzleLayers';
+import { buildUnifiedRegionIndex, getTotalRegionCount } from './engine/UnifiedPuzzleLayers';
 import {
   focusInfiniteZoomProviderSelect,
   InfiniteZoomToasts,
@@ -607,7 +607,7 @@ export const App: React.FC = () => {
   const handleHintShortcut = useCallback((): boolean => {
     const cur = liveCoopRef.current;
     const curPuzzle = cur.puzzle;
-    if (!curPuzzle || cur.filledRegionIds.size >= curPuzzle.regions.length) {
+    if (!curPuzzle || cur.filledRegionIds.size >= getTotalRegionCount(curPuzzle)) {
       return false;
     }
     const didTrigger = triggerHint();

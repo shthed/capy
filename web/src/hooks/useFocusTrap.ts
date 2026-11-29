@@ -98,8 +98,8 @@ export function attachFocusTrapEffect(runtime: FocusTrapEffectRuntime): () => vo
       : typeof document !== 'undefined'
         ? document.activeElement
         : null;
-    const contains = el.contains as (other: unknown) => boolean;
-    if (!contains.call(el, currentActive)) {
+    const contains = el.contains as ((other: unknown) => boolean) | undefined;
+    if (typeof contains !== 'function' || !contains.call(el, currentActive)) {
       focusElementSafely(el, true);
     }
   };

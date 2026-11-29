@@ -14,6 +14,7 @@ import {
   X,
 } from 'lucide-react';
 import { NativeBridge } from '../services/NativeBridge';
+import { useFocusTrap } from '../hooks/useFocusTrap';
 import type { GuidedAiAppId } from '../types';
 import {
   copyPromptToClipboard,
@@ -44,6 +45,9 @@ function isBackgroundCanvasShortcutKey(key: string): boolean {
       lower === 'a' ||
       lower === 's' ||
       lower === 'd' ||
+      lower === 'h' ||
+      lower === 'f' ||
+      lower === 'p' ||
       key === '+' ||
       key === '=' ||
       key === '-' ||
@@ -261,7 +265,7 @@ const GuidedGeminiStep1Card: React.FC<GuidedGeminiStep1CardProps> = ({
         )}
         <span className="break-words text-center">
           {isAndroid
-            ? 'Copy Prompt & Share to Gemini App'
+            ? `Copy Prompt & Share to ${appMeta.label} App`
             : `Copy Prompt & Open ${appMeta.label}`}
         </span>
       </button>
@@ -309,11 +313,14 @@ export const GuidedGeminiHandoffModal: React.FC<GuidedGeminiHandoffModalProps> =
     onCancel,
   }) => {
     const titleId = useId();
+    const dialogRef = useRef<HTMLDivElement | null>(null);
+    useFocusTrap(dialogRef, { isOpen: isOpen && Boolean(handoff) });
     const [localApp, setLocalApp] = useState<GuidedAiAppId>(
       () => guidedAiApp ?? handoff?.targetApp ?? 'GEMINI'
     );
     const activeApp: GuidedAiAppId = guidedAiApp ?? localApp;
     const activeAppMeta = getGuidedAiAppMeta(activeApp);
+    const activeAppLabel = activeAppMeta.label;
     const handleSelectApp = useCallback(
       (nextApp: GuidedAiAppId) => {
         setLocalApp(nextApp);
@@ -663,7 +670,7 @@ export const GuidedGeminiHandoffModal: React.FC<GuidedGeminiHandoffModalProps> =
           }, 2500);
         } else {
           setLocalError(
-            'Could not copy image to clipboard in this browser. Tap Copy Prompt & Open Gemini to download the template image instead.'
+            `Could not copy image to clipboard in this browser. Tap Copy Prompt & Open ${activeAppLabel} to download the template image instead.`
           );
         }
       } finally {
@@ -671,7 +678,7 @@ export const GuidedGeminiHandoffModal: React.FC<GuidedGeminiHandoffModalProps> =
           isCopyingImageRef.current = false;
         }
       }
-    }, []);
+    }, [activeAppLabel]);
 
     const handlePasteClipboard = useCallback(async () => {
       const activeHandoff = handoffRef.current;
@@ -715,7 +722,7 @@ export const GuidedGeminiHandoffModal: React.FC<GuidedGeminiHandoffModalProps> =
         }
         if (isReadStale()) return;
         setLocalError(
-          'No image was found in your clipboard yet. Copy the generated image from Gemini first, or pick a saved image file below.'
+          `No image was found in your clipboard yet. Copy the generated image from ${activeAppLabel} first, or pick a saved image file below.`
         );
       } catch {
         if (isReadStale()) return;
@@ -727,7 +734,7 @@ export const GuidedGeminiHandoffModal: React.FC<GuidedGeminiHandoffModalProps> =
           isReadingClipboardRef.current = false;
         }
       }
-    }, [handleReceiveInput]);
+    }, [activeAppLabel, handleReceiveInput]);
 
     const handleFileChange = useCallback(
       (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -773,11 +780,13 @@ export const GuidedGeminiHandoffModal: React.FC<GuidedGeminiHandoffModalProps> =
         }}
       >
         <div
+          ref={dialogRef}
+          tabIndex={-1}
           role="dialog"
           aria-modal="true"
           aria-labelledby={titleId}
           data-testid="guided-gemini-modal"
-          className="capy-guided-gemini-modal w-full h-full sm:h-auto sm:max-h-[90dvh] sm:max-w-lg bg-slate-900 sm:border sm:border-slate-700/80 sm:rounded-2xl shadow-2xl flex flex-col overflow-hidden text-slate-100"
+          className="capy-guided-gemini-modal outline-none w-full h-full sm:h-auto sm:max-h-[90dvh] sm:max-w-lg bg-slate-900 sm:border sm:border-slate-700/80 sm:rounded-2xl shadow-2xl flex flex-col overflow-hidden text-slate-100"
         >
           {/* Sticky Header */}
           <div
@@ -945,7 +954,7 @@ export const GuidedGeminiHandoffModal: React.FC<GuidedGeminiHandoffModalProps> =
                   </span>
                   {isAndroid && !isProcessing && (
                     <span className="text-[10px] text-slate-400 break-words">
-                      On Android, you can also tap Share in Gemini and select Capy.
+                      On Android, you can also tap Share in {activeAppMeta.label} and select Capy.
                     </span>
                   )}
                 </div>

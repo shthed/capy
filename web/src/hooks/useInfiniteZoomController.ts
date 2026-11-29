@@ -370,6 +370,7 @@ export function useInfiniteZoomController(params: UseInfiniteZoomControllerParam
     (initialPrompt?: string) => {
       if (isInfiniteZoomDisabled || !puzzle || isUndoInFlightForActiveSnapshot()) return;
       if (isReplayingRef.current) exitReplay();
+      if (pendingGuidedRef.current) { infiniteZoomOpSeqRef.current += 1; clearGuidedSession(); }
       clearInfiniteZoomError();
       if (typeof initialPrompt === 'string' && initialPrompt.trim().length > 0) {
         setInfiniteZoomPrompt(initialPrompt);
@@ -377,7 +378,7 @@ export function useInfiniteZoomController(params: UseInfiniteZoomControllerParam
       resetSelectionDraft();
       setIsRegionSelectionMode(true);
     },
-    [clearInfiniteZoomError, exitReplay, isInfiniteZoomDisabled, isReplayingRef, isUndoInFlightForActiveSnapshot, puzzle, resetSelectionDraft]
+    [clearGuidedSession, clearInfiniteZoomError, exitReplay, isInfiniteZoomDisabled, isReplayingRef, isUndoInFlightForActiveSnapshot, puzzle, resetSelectionDraft]
   );
 
   const handleRegionSelectTap = useCallback(
