@@ -12,6 +12,7 @@ interface FloatingActionsProps {
   showUndo?: boolean;
   isCompleted?: boolean;
   isReplaying?: boolean;
+  isRegionSelectionMode?: boolean;
   onUndo?: () => void;
   onRedo?: () => void;
   onLongPressUndo?: () => void;
@@ -20,6 +21,35 @@ interface FloatingActionsProps {
   onZoomIn: () => void;
   onZoomOut: () => void;
   onResetView?: () => void;
+}
+
+function resolveFabBottomExpr(
+  isRegionSelectionMode: boolean,
+  isReplaying: boolean,
+  isCompleted: boolean,
+  raiseDock: boolean
+): string {
+  if (isRegionSelectionMode) {
+    return raiseDock
+      ? 'var(--capy-fab-bottom-selecting-raised, 7.5rem)'
+      : 'var(--capy-fab-bottom-selecting, 6.75rem)';
+  }
+  if (isReplaying) {
+    if (!isCompleted) {
+      return raiseDock
+        ? 'var(--capy-fab-bottom-replaying-raised, 9.75rem)'
+        : 'var(--capy-fab-bottom-replaying, 8.125rem)';
+    }
+    return raiseDock
+      ? 'var(--capy-fab-bottom-completed-replaying-raised, 12.5rem)'
+      : 'var(--capy-fab-bottom-completed-replaying, 10.5rem)';
+  }
+  if (isCompleted) {
+    return raiseDock ? '2.5rem' : '1.25rem';
+  }
+  return raiseDock
+    ? 'var(--capy-fab-bottom-raised, 6.25rem)'
+    : 'var(--capy-fab-bottom, 4.625rem)';
 }
 
 export const FloatingActions: React.FC<FloatingActionsProps> = React.memo(({
@@ -33,6 +63,7 @@ export const FloatingActions: React.FC<FloatingActionsProps> = React.memo(({
   showUndo = true,
   isCompleted = false,
   isReplaying = false,
+  isRegionSelectionMode = false,
   onUndo,
   onRedo,
   onLongPressUndo,
@@ -73,27 +104,33 @@ export const FloatingActions: React.FC<FloatingActionsProps> = React.memo(({
       longPressTimerRef.current = null;
     }
   };
+
+  const bottomExpr = resolveFabBottomExpr(
+    isRegionSelectionMode,
+    isReplaying,
+    isCompleted,
+    raiseDock
+  );
+  const paintModeAriaLabel = isRegionSelectionMode
+    ? isPaintMode
+      ? 'Paint Mode Active — Drag to Select Regions (Switch to Tap Mode)'
+      : 'Tap Mode Active (Switch to Paint Mode to Drag-Select Regions)'
+    : isPaintMode
+      ? 'Paint Mode Active (Switch to Tap Mode)'
+      : 'Tap Mode Active (Switch to Paint Mode)';
+  const paintModeTitle = isRegionSelectionMode
+    ? isPaintMode
+      ? 'Paint Mode Active — Drag across regions to select (Tap to switch to Tap Mode)'
+      : 'Tap Mode Active — Tap to enable Paint Mode for drag-selecting regions'
+    : isPaintMode
+      ? 'Paint Mode Active (Tap to Switch to Tap Mode)'
+      : 'Tap Mode Active (Tap to Enable Paint Mode)';
+
   return (
     <div
       className="capy-fab-stack fixed z-20 flex flex-col items-end gap-2.5 transition-all"
       style={{
-        bottom: `calc(${
-          isReplaying
-            ? !isCompleted
-              ? raiseDock
-                ? 'var(--capy-fab-bottom-replaying-raised, 9.75rem)'
-                : 'var(--capy-fab-bottom-replaying, 8.125rem)'
-              : raiseDock
-              ? 'var(--capy-fab-bottom-completed-replaying-raised, 12.5rem)'
-              : 'var(--capy-fab-bottom-completed-replaying, 10.5rem)'
-            : isCompleted
-            ? raiseDock
-              ? '2.5rem'
-              : '1.25rem'
-            : raiseDock
-            ? 'var(--capy-fab-bottom-raised, 6.25rem)'
-            : 'var(--capy-fab-bottom, 4.625rem)'
-        } + var(--sab, 0px))`,
+        bottom: `calc(${bottomExpr} + var(--sab, 0px))`,
         right: 'calc(1rem + var(--sar, 0px))',
       }}
     >
@@ -138,7 +175,7 @@ export const FloatingActions: React.FC<FloatingActionsProps> = React.memo(({
       )}
 
       {/* Replay Button when puzzle is completed and not currently replaying */}
-      {isCompleted && !isReplaying && onStartReplay && (
+      {!isRegionSelectionMode && isCompleted && !isReplaying && onStartReplay && (
         <button
           type="button"
           onClick={onStartReplay}
@@ -151,8 +188,8 @@ export const FloatingActions: React.FC<FloatingActionsProps> = React.memo(({
         </button>
       )}
 
-      {/* Undo & Redo History Action Buttons (Redo stacked above Undo, hidden when disabled or hidden via setting) */}
-      {showUndo && (
+      {/* Undo & Redo History Action Buttons (Redo stacked above Undo, hidden when disabled, hidden via setting, or selecting regions) */}
+      {!isRegionSelectionMode && showUndo && (
         <div className="flex flex-col items-center gap-2">
           {canRedo && onRedo && (
             <button
@@ -195,13 +232,14 @@ export const FloatingActions: React.FC<FloatingActionsProps> = React.memo(({
         </div>
       )}
 
-      {/* Paint Mode (Drag-to-Color) Toggle */}
+      {/* Paint Mode (Drag-to-Color / Drag-to-Select) Toggle */}
       <button
         type="button"
         data-testid="paint-mode-btn"
+        aria-pressed={isPaintMode}
         onClick={onTogglePaintMode}
-        aria-label={isPaintMode ? 'Paint Mode Active (Switch to Tap Mode)' : 'Tap Mode Active (Switch to Paint Mode)'}
-        title={isPaintMode ? 'Paint Mode Active (Tap to Switch to Tap Mode)' : 'Tap Mode Active (Tap to Enable Paint Mode)'}
+        aria-label={paintModeAriaLabel}
+        title={paintModeTitle}
         className={`capy-fab-primary inline-flex items-center justify-center min-w-[48px] min-h-[48px] p-3 rounded-full shadow-xl backdrop-blur-md border transition-all active:scale-95 cursor-pointer ${
           isPaintMode
             ? 'bg-amber-400 text-slate-950 border-amber-300 ring-2 ring-amber-400/50 scale-105'

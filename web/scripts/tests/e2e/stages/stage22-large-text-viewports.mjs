@@ -115,7 +115,7 @@ export async function runStage22LargeTextViewports({ browser, BASE_URL, attachEr
     };
 
     // Verify 360x780 normal-mode mobile topbar icon buttons meet >=38px touch targets & carry descriptive aria-labels
-    for (const topbarId of ['topbar-preview-btn', 'topbar-upload-btn', 'topbar-settings-btn']) {
+    for (const topbarId of ['topbar-preview-btn', 'infinite-zoom-menu-btn', 'topbar-settings-btn']) {
       const btn = ltMobilePage.getByTestId(topbarId);
       const box = await btn.boundingBox();
       assert.ok(
