@@ -1,4 +1,8 @@
-### 3.2.0 - 2026-11-29 (Production, Beta)
+### 3.3.0 - 2026-12-02 (Production, Beta)
+
+- [#656](../../pull/656) Upgrade Infinite Zoom to a unified nested-layer canvas (up to 256x zoom, smooth auto-focus, seam smoothing, .capy v2 saves) powered by Puter.js, OpenRouter (1-click OAuth PKCE), Free Guided Handoff (Gemini, ChatGPT, Grok), or device-local Gemini, ChatGPT (OpenAI), and Grok (xAI) API keys
+
+### 3.2.0 - 2026-11-29
 
 - [#700](../../pull/700) Recover gracefully from Android WebView renderer crashes or low-memory terminations by recreating the WebView cleanly (with a 2-per-minute loop guard and Tap to reload fallback) instead of closing the app
 - [#701](../../pull/701) Protect local puzzle progress from cross-device clock skew during cloud sync by applying a 10-minute tolerance window before deleting saves for remote tombstones
