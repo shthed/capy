@@ -891,6 +891,12 @@ jobs:
                   }
                   for (const run of latestByName.values()) {
                     if (
+                      run.name === 'AI Review' ||
+                      run.name === 'Dual AI & Owner Review Gate'
+                    ) {
+                      continue;
+                    }
+                    if (
                       run.status === 'completed' &&
                       ['failure', 'timed_out', 'action_required'].includes(run.conclusion)
                     ) {
@@ -1356,13 +1362,42 @@ jobs:
                 return;
               }
               const GEMINI_MODELS = ['gemini-3.8-flash', 'gemini-4-argon', 'gemini-2.5-flash'];
-              const { data: diffRaw } = await github.rest.pulls.get({
-                owner,
-                repo,
-                pull_number: prNumber,
-                mediaType: { format: 'diff' },
-              });
-              const diffText = String(diffRaw || '').slice(0, 100000);
+              let diffText = '';
+              try {
+                const { data: diffRaw } = await github.rest.pulls.get({
+                  owner,
+                  repo,
+                  pull_number: prNumber,
+                  mediaType: { format: 'diff' },
+                });
+                diffText = String(diffRaw || '').slice(0, 100000);
+              } catch (diffErr) {
+                const diffStatus = diffErr?.status ?? diffErr?.response?.status;
+                if (diffStatus !== 406) throw diffErr;
+                core.info(
+                  `PR #${prNumber} diff exceeded 20,000-line REST limit (406); falling back to paginated pulls.listFiles patches.`
+                );
+                const prFiles = await github.paginate(github.rest.pulls.listFiles, {
+                  owner,
+                  repo,
+                  pull_number: prNumber,
+                  per_page: 100,
+                });
+                const chunks = [];
+                let totalLen = 0;
+                for (const file of prFiles) {
+                  const header = `--- ${file.filename} (${file.status}, +${file.additions}/-${file.deletions}) ---\n`;
+                  const body = typeof file.patch === 'string' ? `${file.patch}\n` : '[binary or truncated patch]\n';
+                  const entry = header + body;
+                  if (totalLen + entry.length > 100000) {
+                    chunks.push(entry.slice(0, Math.max(0, 100000 - totalLen)));
+                    break;
+                  }
+                  chunks.push(entry);
+                  totalLen += entry.length;
+                }
+                diffText = chunks.join('\n');
+              }
               const prompt = [
                 'You are an independent AI code reviewer for shthed/capy. Return strict JSON: {"verdict":"APPROVED"|"CHANGES_REQUESTED","score":0-100,"summary":"..."}',
                 `PR #${prNumber}: ${pr.title}`,
