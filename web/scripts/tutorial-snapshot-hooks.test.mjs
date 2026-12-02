@@ -114,15 +114,18 @@ export async function runTutorialSnapshotHooksTests(vite) {
           getContext: (kind) => (kind === '2d' ? ctx : null),
           toBlob: (cb, mimeType) => {
             toBlobMimeTypes.push(mimeType);
+            toBlobDims.push({ width: canvas.width, height: canvas.height });
             cb(blobToEmit);
           },
         };
+        const toBlobDims = [];
         createdCanvases.push({
           canvas,
           ctx,
           drawCalls,
           putImageDataCalls,
           toBlobMimeTypes,
+          toBlobDims,
         });
         return canvas;
       },
@@ -159,8 +162,9 @@ export async function runTutorialSnapshotHooksTests(vite) {
       });
 
       assert.equal(createdCanvases.length, 1, '100%-completed puzzle must skip mask canvas creation');
-      assert.equal(createdCanvases[0].canvas.width, puzzle.width);
-      assert.equal(createdCanvases[0].canvas.height, puzzle.height);
+      assert.deepEqual(createdCanvases[0].toBlobDims, [{ width: puzzle.width, height: puzzle.height }]);
+      assert.equal(createdCanvases[0].canvas.width, 0, 'Temporary export canvas must release GPU backing after toBlob');
+      assert.equal(createdCanvases[0].canvas.height, 0, 'Temporary export canvas must release GPU backing after toBlob');
       assert.equal(createdCanvases[0].drawCalls.length, 1);
       assert.equal(createdCanvases[0].drawCalls[0].arg0, fakeSourceImage);
       assert.deepEqual(createdCanvases[0].toBlobMimeTypes, ['image/png']);
@@ -206,10 +210,11 @@ export async function runTutorialSnapshotHooksTests(vite) {
       // Pixels 0 & 1 belong to filled region 10 -> remain transparent [0, 0, 0, 0]
       assert.deepEqual(Array.from(maskData.slice(0, 4)), [0, 0, 0, 0]);
       assert.deepEqual(Array.from(maskData.slice(4, 8)), [0, 0, 0, 0]);
-      // Pixel 2 (unfilled region 11), pixel 4 (unfilled region 12), pixel 6 (region 0) -> light-slate mask
+      // Pixel 2 (unfilled region 11) and pixel 4 (unfilled region 12) -> light-slate mask;
+      // Pixel 6 (region 0 cutout / carved nested-layer hole) -> remains transparent [0, 0, 0, 0]
       assert.deepEqual(Array.from(maskData.slice(8, 12)), [248, 250, 252, 230]);
       assert.deepEqual(Array.from(maskData.slice(16, 20)), [248, 250, 252, 230]);
-      assert.deepEqual(Array.from(maskData.slice(24, 28)), [248, 250, 252, 230]);
+      assert.deepEqual(Array.from(maskData.slice(24, 28)), [0, 0, 0, 0]);
       // Main canvas draws sourceImage first, then composites maskCanvas on top
       assert.equal(mainRecord.drawCalls.length, 2);
       assert.equal(mainRecord.drawCalls[0].arg0, fakeSourceImage);

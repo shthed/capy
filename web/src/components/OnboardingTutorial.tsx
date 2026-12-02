@@ -158,8 +158,8 @@ export const TUTORIAL_STEPS: TutorialStepDef[] = [
     key: 'create_gallery',
     title: 'Daily Puzzle, Gallery & Photos',
     description:
-      'Tap Photo above for your own pictures, or open Menu > Create for the Daily Puzzle, Gallery, Styles, and Detail Tiles.',
-    tryPrompt: 'Try it: Tap Photo above or open Menu > Create',
+      'Open Menu > Create for the Daily Puzzle, Gallery, Photo Uploads, Styles, and Infinite Zoom (or tap Sparkles above to zoom in or extend borders).',
+    tryPrompt: 'Try it: Open Menu > Create',
     icon: Compass,
     modalTab: 3,
     modalTabName: 'Create',
