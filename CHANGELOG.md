@@ -1,4 +1,9 @@
-### 3.3.0 - 2026-12-02 (Production, Beta)
+### 3.3.1 - 2026-12-02 (Production, Beta)
+
+- [#719](../../pull/719) Update Android Gradle Plugin from 9.5.2 to 9.5.3 in the Android build catalog
+- [#720](../../pull/720) Update web build and icon dependencies including Vite 8.4.0, lucide-react 1.83.0, oxlint 1.95.0, and TypeScript Node/React type definitions
+
+### 3.3.0 - 2026-12-02
 
 - [#656](../../pull/656) Upgrade Infinite Zoom to a unified nested-layer canvas (up to 256x zoom, smooth auto-focus, seam smoothing, .capy v2 saves) powered by Puter.js, OpenRouter (1-click OAuth PKCE), Free Guided Handoff (Gemini, ChatGPT, Grok), or device-local Gemini, ChatGPT (OpenAI), and Grok (xAI) API keys
 
