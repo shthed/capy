@@ -115,7 +115,7 @@ jobs:
             }
 
             const labels = rawLabels
-              ? rawLabels.split(',').map((s) => s.trim()).filter(Boolean)
+              ? [...new Set(rawLabels.split(',').map((s) => s.trim()).filter(Boolean))]
               : [];
 
             let milestoneNumber;
@@ -123,12 +123,22 @@ jobs:
               if (/^\d+$/.test(rawMilestone)) {
                 milestoneNumber = Number(rawMilestone);
               } else {
-                const { data: milestones } = await github.rest.issues.listMilestones({
-                  owner,
-                  repo,
-                  state: 'open',
-                  per_page: 100,
-                });
+                const milestones =
+                  typeof github.paginate === 'function'
+                    ? await github.paginate(github.rest.issues.listMilestones, {
+                        owner,
+                        repo,
+                        state: 'open',
+                        per_page: 100,
+                      })
+                    : (
+                        await github.rest.issues.listMilestones({
+                          owner,
+                          repo,
+                          state: 'open',
+                          per_page: 100,
+                        })
+                      ).data;
                 const found = milestones.find((m) => m.title.toLowerCase() === rawMilestone.toLowerCase());
                 if (found) milestoneNumber = found.number;
               }
@@ -156,9 +166,16 @@ jobs:
               } else {
                 const updateParams = { owner, repo, issue_number: issueNumber, body };
                 if (title) updateParams.title = title;
-                if (labels.length > 0) updateParams.labels = labels;
                 if (milestoneNumber !== undefined) updateParams.milestone = milestoneNumber;
                 const { data: updated } = await github.rest.issues.update(updateParams);
+                if (labels.length > 0) {
+                  await github.rest.issues.addLabels({
+                    owner,
+                    repo,
+                    issue_number: issueNumber,
+                    labels,
+                  });
+                }
                 issueUrl = updated.html_url;
                 action = 'updated';
               }

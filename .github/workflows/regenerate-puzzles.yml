@@ -150,11 +150,16 @@ jobs:
               state: 'open',
               per_page: 5,
             });
-            const title = 'chore: regenerate sample and daily .capy puzzles';
+            const title = 'Regenerate built-in sample and daily puzzles';
             const body = [
               '## Summary',
               '',
               'Updates the pre-generated built-in gallery and daily puzzle `.capy` archives after engine or asset changes so players launch with fresh, verified Max-Detail puzzles.',
+              '',
+              '## Human Testing',
+              '',
+              '1. Open the PR preview URL and start any built-in sample puzzle plus today\'s daily puzzle to verify the regenerated `.capy` archives load cleanly at Max Detail.',
+              '2. Locally (optional): run `npm --prefix web run generate:samples` and confirm `git status` shows no unexpected drift.',
               '',
               '### PR Readiness Score: 100%',
               '',
@@ -168,8 +173,14 @@ jobs:
               '',
               'Automated `.capy` puzzle regeneration passed all local build and unit gates.',
             ].join('\n');
+            let prNumber;
             if (existing.length > 0) {
-              await github.rest.pulls.update({ owner, repo, pull_number: existing[0].number, title, body });
+              prNumber = existing[0].number;
+              await github.rest.pulls.update({ owner, repo, pull_number: prNumber, title, body });
             } else {
-              await github.rest.pulls.create({ owner, repo, head: headBranch, base: 'beta', title, body, draft: true });
+              const { data: created } = await github.rest.pulls.create({ owner, repo, head: headBranch, base: 'beta', title, body, draft: true });
+              prNumber = created.number;
+            }
+            if (prNumber && typeof github.rest.issues?.addLabels === 'function') {
+              await github.rest.issues.addLabels({ owner, repo, issue_number: prNumber, labels: ['web'] });
             }

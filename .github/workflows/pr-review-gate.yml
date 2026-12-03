@@ -1094,14 +1094,18 @@ jobs:
               context.eventName === 'workflow_dispatch' || context.eventName === 'workflow_run';
             if (
               (isBetaTarget && isVerifiedMainSync && state === 'success' && !isDraft && isDispatchedSyncEvent) ||
-              (hasExistingReviewGateJobStatus && state !== 'success')
+              hasExistingReviewGateJobStatus
             ) {
               await upsertCommitStatus('Dual AI & Owner Review Gate', state, clippedDesc);
             }
 
-            const gateStatusHeading = isBetaTarget
-              ? '**Target**: `beta` (**Owner approval NOT required**)'
-              : '**Target**: `main` (**Owner approval NOT required**)';
+            const gateStatusHeading = ownerApprovalRequired
+              ? isBetaTarget
+                ? '**Target**: `beta` (**Owner approval REQUIRED** (`review:owner-required`))'
+                : '**Target**: `main` (**Owner approval REQUIRED** (`review:owner-required`))'
+              : isBetaTarget
+                ? '**Target**: `beta` (**Owner approval NOT required**)'
+                : '**Target**: `main` (**Owner approval NOT required**)';
             const gateStatusSummary = gatePassed
               ? '**Status**: All gate requirements satisfied — ready to merge'
               : `**Blocked by**: ${blockers.join(', ')}`;
@@ -1111,6 +1115,11 @@ jobs:
               `- [${aiOrSyncReady ? 'x' : ' '}] **AI Review (100% + \`review:ai-approved\`)**${isBetaTarget && isVerifiedMainSync && !aiApproved ? ' (verified `origin/main` ancestry sync)' : ''}`,
               `- [${readinessValid ? 'x' : ' '}] **PR Description & Readiness** (\`## Summary\`, \`PR Readiness Score: 100%\`, zero unchecked tasks)`,
               `- [${!changesRequested ? 'x' : ' '}] **No Active Holds / Changes Requested**`,
+              ...(ownerApprovalRequired
+                ? [
+                    `- [${ownerApprovedHead ? 'x' : ' '}] **Human Project Owner Approval** (\`APPROVED\` on HEAD or \`review:owner-approved\`)`,
+                  ]
+                : []),
               ...(isMainTarget
                 ? [
                     `- [${mainReleaseChecksReady && strictAiReady ? 'x' : ' '}] **Production Release Checks** (\`Build & Test\`, \`Android APK\`, \`Playwright E2E\`)`,
@@ -1305,6 +1314,7 @@ jobs:
                 pr.auto_merge &&
                 (state === 'failure' ||
                   isDraft ||
+                  (ownerApprovalRequired && !ownerApprovedHead) ||
                   hadAiApprovedLabel ||
                   (latestAiSignal !== null && !hasValidAiMarker))
               ) {
@@ -1546,6 +1556,44 @@ jobs:
                 issue_number: prNumber,
                 labels: ['review:ai-approved'],
               });
+              const prLabelNames = new Set(
+                (pr.labels || [])
+                  .map((l) => (typeof l === 'string' ? l : l?.name || '').trim())
+                  .filter(Boolean)
+              );
+              if (
+                prLabelNames.has('review:changes-requested') &&
+                typeof github.paginate === 'function' &&
+                typeof github.rest.issues?.listEvents === 'function' &&
+                typeof github.rest.issues?.removeLabel === 'function'
+              ) {
+                try {
+                  const events = await github.paginate(github.rest.issues.listEvents, {
+                    owner,
+                    repo,
+                    issue_number: prNumber,
+                    per_page: 100,
+                  });
+                  let latestChangesReqActor = '';
+                  for (const ev of events) {
+                    if (ev?.event === 'labeled' && ev?.label?.name === 'review:changes-requested') {
+                      latestChangesReqActor = String(ev?.actor?.login || '').toLowerCase();
+                    }
+                  }
+                  if (latestChangesReqActor === 'github-actions[bot]') {
+                    await github.rest.issues.removeLabel({
+                      owner,
+                      repo,
+                      issue_number: prNumber,
+                      name: 'review:changes-requested',
+                    });
+                  }
+                } catch (err) {
+                  if (err?.status !== 404) {
+                    core.warning(`Failed checking/clearing bot review:changes-requested label on PR #${prNumber}: ${err.message}`);
+                  }
+                }
+              }
             } else if (verdict === 'CHANGES_REQUESTED') {
               await github.rest.issues.addLabels({
                 owner,
