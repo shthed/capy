@@ -2,26 +2,35 @@ import { useEffect, useRef } from 'react';
 import { PuzzleData, SavedSnapshot } from '../types';
 import { isAllowedSampleAssetPath } from '../services/CapyCodec';
 import {
+  accumulateGameCounter,
   configureGameAnalytics,
   startGameAnalyticsSession,
   trackGameEvent,
 } from '../services/GameAnalyticsService';
+
+const SETTINGS_TAB_NAMES = ['about', 'settings', 'hints', 'create', 'saves'] as const;
 
 export interface UseGameAnalyticsOptions {
   enabled: boolean;
   activeSnapshotId: string | null;
   activeSave?: SavedSnapshot;
   puzzle: PuzzleData | null;
+  filledCount: number;
   totalCount: number;
+  progressPercentage: number;
   isCompleted: boolean;
   isFreeColorMode: boolean;
+  showSettings: boolean;
+  activeSettingsTab: number;
+  isPreviewMode: boolean;
+  isReplaying: boolean;
   coopRoomCode: string | null;
   isCoopSessionActive: () => boolean;
   coopParticipantCount: number;
 }
 
 /**
- * Coordinates cookie-less anonymous gameplay funnel events without bloating App.tsx.
+ * Coordinates cookie-less anonymous gameplay & menu monitoring without bloating App.tsx.
  * Never transmits custom photo titles, room codes, display names, or PII.
  */
 export function useGameAnalytics({
@@ -29,9 +38,15 @@ export function useGameAnalytics({
   activeSnapshotId,
   activeSave,
   puzzle,
+  filledCount,
   totalCount,
+  progressPercentage,
   isCompleted,
   isFreeColorMode,
+  showSettings,
+  activeSettingsTab,
+  isPreviewMode,
+  isReplaying,
   coopRoomCode,
   isCoopSessionActive,
   coopParticipantCount,
@@ -40,8 +55,14 @@ export function useGameAnalytics({
     snapshotId: string | null;
     startedAtMs: number;
     wasCompleted: boolean;
-  }>({ snapshotId: null, startedAtMs: 0, wasCompleted: false });
+    lastFilledCount: number;
+  }>({ snapshotId: null, startedAtMs: 0, wasCompleted: false, lastFilledCount: 0 });
   const lastCoopRoomRef = useRef<string | null>(null);
+  const prevShowSettingsRef = useRef<boolean>(false);
+  const prevSettingsTabRef = useRef<number>(activeSettingsTab);
+  const prevPreviewRef = useRef<boolean>(isPreviewMode);
+  const prevReplayingRef = useRef<boolean>(isReplaying);
+  const prevFreeColorRef = useRef<boolean>(isFreeColorMode);
 
   useEffect(() => {
     configureGameAnalytics({ enabled });
@@ -64,6 +85,7 @@ export function useGameAnalytics({
         snapshotId: activeSnapshotId,
         startedAtMs: Date.now(),
         wasCompleted: isCompleted,
+        lastFilledCount: filledCount,
       };
       trackGameEvent('puzzle_start', {
         contextPrimary: source,
@@ -73,6 +95,15 @@ export function useGameAnalytics({
       });
       return;
     }
+
+    if (filledCount > prev.lastFilledCount) {
+      const delta = filledCount - prev.lastFilledCount;
+      accumulateGameCounter('paint_activity', source, puzzleSlug, delta, {
+        valuePrimary: filledCount,
+        valueSecondary: progressPercentage,
+      });
+    }
+    prev.lastFilledCount = filledCount;
 
     if (isCompleted && !prev.wasCompleted) {
       prev.wasCompleted = true;
@@ -89,11 +120,60 @@ export function useGameAnalytics({
   }, [
     activeSnapshotId,
     activeSave?.sampleAssetPath,
+    filledCount,
     isCompleted,
     isFreeColorMode,
+    progressPercentage,
     puzzle,
     totalCount,
   ]);
+
+  useEffect(() => {
+    const tabName = SETTINGS_TAB_NAMES[activeSettingsTab] ?? `tab_${activeSettingsTab}`;
+    if (showSettings && !prevShowSettingsRef.current) {
+      trackGameEvent('menu_action', {
+        contextPrimary: 'settings_open',
+        contextSecondary: tabName,
+      });
+    } else if (showSettings && prevSettingsTabRef.current !== activeSettingsTab) {
+      trackGameEvent('menu_action', {
+        contextPrimary: 'settings_tab',
+        contextSecondary: tabName,
+      });
+    }
+    prevShowSettingsRef.current = showSettings;
+    prevSettingsTabRef.current = activeSettingsTab;
+  }, [showSettings, activeSettingsTab]);
+
+  useEffect(() => {
+    if (isPreviewMode !== prevPreviewRef.current) {
+      prevPreviewRef.current = isPreviewMode;
+      trackGameEvent('menu_action', {
+        contextPrimary: 'preview_toggle',
+        contextSecondary: isPreviewMode ? 'on' : 'off',
+      });
+    }
+  }, [isPreviewMode]);
+
+  useEffect(() => {
+    if (isReplaying && !prevReplayingRef.current) {
+      trackGameEvent('menu_action', {
+        contextPrimary: 'replay_start',
+        contextSecondary: isCompleted ? 'completed' : 'in_progress',
+      });
+    }
+    prevReplayingRef.current = isReplaying;
+  }, [isReplaying, isCompleted]);
+
+  useEffect(() => {
+    if (isFreeColorMode !== prevFreeColorRef.current) {
+      prevFreeColorRef.current = isFreeColorMode;
+      trackGameEvent('menu_action', {
+        contextPrimary: 'free_color_toggle',
+        contextSecondary: isFreeColorMode ? 'on' : 'off',
+      });
+    }
+  }, [isFreeColorMode]);
 
   useEffect(() => {
     if (!coopRoomCode) {

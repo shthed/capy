@@ -84,6 +84,14 @@ async function main() {
       sql: `SELECT blob4 AS source, blob5 AS puzzle, SUM(IF(blob1 = 'puzzle_start', _sample_interval, 0)) AS starts, SUM(IF(blob1 = 'puzzle_complete', _sample_interval, 0)) AS completions FROM ${DATASET} WHERE timestamp >= NOW() - INTERVAL '${days}' DAY AND blob1 IN ('puzzle_start', 'puzzle_complete') GROUP BY source, puzzle ORDER BY starts DESC LIMIT 20 FORMAT JSON`,
     },
     {
+      title: 'Top Menu & Tool Actions',
+      sql: `SELECT blob4 AS action, blob5 AS target, SUM(_sample_interval * double1) AS hits FROM ${DATASET} WHERE timestamp >= NOW() - INTERVAL '${days}' DAY AND blob1 = 'menu_action' GROUP BY action, target ORDER BY hits DESC LIMIT 20 FORMAT JSON`,
+    },
+    {
+      title: 'Regions Painted by Puzzle Source',
+      sql: `SELECT blob4 AS source, blob5 AS puzzle, SUM(_sample_interval * double1) AS regions_painted FROM ${DATASET} WHERE timestamp >= NOW() - INTERVAL '${days}' DAY AND blob1 = 'paint_activity' GROUP BY source, puzzle ORDER BY regions_painted DESC LIMIT 20 FORMAT JSON`,
+    },
+    {
       title: 'Top Client Error Scopes',
       sql: `SELECT blob4 AS scope, blob2 AS version, SUM(_sample_interval * double1) AS hits FROM ${DATASET} WHERE timestamp >= NOW() - INTERVAL '${days}' DAY AND blob1 = 'client_error' GROUP BY scope, version ORDER BY hits DESC LIMIT 15 FORMAT JSON`,
     },

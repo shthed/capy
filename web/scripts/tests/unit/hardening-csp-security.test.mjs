@@ -101,6 +101,16 @@ export async function runHardeningCspSecurityTests(vite) {
       'Web CSP script-src must NOT allow the broad https://static.cloudflareinsights.com origin'
     );
     assert.equal(
+      scriptSrc.includes('https://www.googletagmanager.com/gtag/js'),
+      true,
+      'Web CSP script-src must narrow GA4 script allowance to https://www.googletagmanager.com/gtag/js'
+    );
+    assert.equal(
+      scriptSrc.includes('https://www.googletagmanager.com'),
+      false,
+      'Web CSP script-src must NOT allow the broad https://www.googletagmanager.com origin'
+    );
+    assert.equal(
       scriptSrc.includes('https://accounts.google.com'),
       false,
       'CSP script-src must NOT allow the broad https://accounts.google.com origin'
@@ -282,6 +292,16 @@ export async function runHardeningCspSecurityTests(vite) {
       builtScriptSrc.includes('https://static.cloudflareinsights.com'),
       false,
       'buildMetaCspPolicy script-src must NOT allow the broad https://static.cloudflareinsights.com origin'
+    );
+    assert.equal(
+      builtScriptSrc.includes('https://www.googletagmanager.com/gtag/js'),
+      true,
+      'buildMetaCspPolicy script-src must narrow GA4 allowance to https://www.googletagmanager.com/gtag/js'
+    );
+    assert.equal(
+      builtScriptSrc.includes('https://www.googletagmanager.com'),
+      false,
+      'buildMetaCspPolicy script-src must NOT allow the broad https://www.googletagmanager.com origin'
     );
     for (const required of [
       'https://generativelanguage.googleapis.com',

@@ -16,6 +16,8 @@ export const ALLOWED_CAPY_PAINT_EVENTS = [
   'infinite_zoom_trigger',
   'cloud_sync_connect',
   'tutorial_complete',
+  'menu_action',
+  'paint_activity',
   'client_error',
 ] as const;
 
