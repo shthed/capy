@@ -91,6 +91,16 @@ export async function runHardeningCspSecurityTests(vite) {
       'Web CSP script-src must allow https://js.puter.com/v2/ for opt-in Web Puter.js Nano Banana'
     );
     assert.equal(
+      scriptSrc.includes('https://static.cloudflareinsights.com/beacon.min.js'),
+      true,
+      'Web CSP script-src must narrow Cloudflare Web Analytics RUM allowance to https://static.cloudflareinsights.com/beacon.min.js'
+    );
+    assert.equal(
+      scriptSrc.includes('https://static.cloudflareinsights.com'),
+      false,
+      'Web CSP script-src must NOT allow the broad https://static.cloudflareinsights.com origin'
+    );
+    assert.equal(
       scriptSrc.includes('https://accounts.google.com'),
       false,
       'CSP script-src must NOT allow the broad https://accounts.google.com origin'

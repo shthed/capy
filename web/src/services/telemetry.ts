@@ -1,4 +1,5 @@
 import { isDebugEnvironmentEnabled } from '../utils/debugEnvironment';
+import { trackClientErrorScope } from './GameAnalyticsService';
 
 export interface SwallowedErrorRecord {
   scope: string;
@@ -114,6 +115,7 @@ export function reportSwallowed(
   swallowedErrorRing.push(record);
 
   try {
+    trackClientErrorScope(record.scope);
     if (isDebugEnvironmentEnabled()) {
       console.warn(`[telemetry:${record.scope}] ${record.message}`, record.context ?? '');
     }

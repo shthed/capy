@@ -57,6 +57,20 @@
         "limit": 5,
         "period": 60
       }
+    },
+    {
+      "name": "ANALYTICS_RATE_LIMITER",
+      "namespace_id": "1003",
+      "simple": {
+        "limit": 30,
+        "period": 60
+      }
+    }
+  ],
+  "analytics_engine_datasets": [
+    {
+      "binding": "GAME_ANALYTICS",
+      "dataset": "capy_paint_events"
     }
   ],
   "observability": {

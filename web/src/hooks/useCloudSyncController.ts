@@ -18,6 +18,7 @@ import {
 import { StorageService } from '../services/StorageService';
 import { NativeBridge } from '../services/NativeBridge';
 import { reportSwallowed } from '../services/telemetry';
+import { trackGameEvent } from '../services/GameAnalyticsService';
 import {
   isAllowedSampleAssetPath,
   mergeProgressDeltas,
@@ -847,6 +848,7 @@ export function useCloudSyncController(
   const lastAutoSyncProgressKeyRef = useRef<string>('');
   const hasAttemptedStartupSignInRef = useRef(false);
   const lastAutoSyncedPlayerIdRef = useRef<string | null>(null);
+  const analyticsCloudSyncReportedRef = useRef(false);
 
   const [cloudSyncStatus, setCloudSyncStatus] = useState<CloudSyncLiveStatus>(() =>
     isNavigatorOffline() ? 'offline' : 'idle'
@@ -921,6 +923,11 @@ export function useCloudSyncController(
       const result = await controller.run(runPass);
       if (result) {
         autoCloudSyncSchedulerRef.current?.markSynced(result.syncedAt);
+        if (!analyticsCloudSyncReportedRef.current) {
+          analyticsCloudSyncReportedRef.current = true;
+          const provider = auth.getCurrentIdentity()?.provider || 'cloud';
+          trackGameEvent('cloud_sync_connect', { contextPrimary: provider });
+        }
       }
       setCloudSyncStatus(resolvePostSyncStatus(Boolean(result), isNavigatorOffline()));
       return result;

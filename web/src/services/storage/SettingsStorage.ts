@@ -78,6 +78,7 @@ export const DEFAULT_SETTINGS: UserSettings = {
   textScale: 1.0,
   uiScale: 1.0,
   detailedLoadingProgress: false,
+  anonymousAnalyticsEnabled: true,
   infiniteZoomProvider: 'PUTER',
   nanoBananaModel: 'gemini-nano-banana-2.1',
   nanoBananaResolution: '1K',
@@ -118,6 +119,7 @@ const SETTINGS_BOOLEAN_KEYS = [
   'reducedMotion',
   'largeText',
   'detailedLoadingProgress',
+  'anonymousAnalyticsEnabled',
 ] as const;
 
 const SETTINGS_NUMBER_KEYS = [
@@ -401,6 +403,10 @@ function resolveUserSettings(
     detailedLoadingProgress: pickBool(
       'detailedLoadingProgress',
       DEFAULT_SETTINGS.detailedLoadingProgress
+    ),
+    anonymousAnalyticsEnabled: pickBool(
+      'anonymousAnalyticsEnabled',
+      DEFAULT_SETTINGS.anonymousAnalyticsEnabled
     ),
     infiniteZoomProvider: resolvePlatformInfiniteZoomProvider(parsed.infiniteZoomProvider),
     ...(() => {

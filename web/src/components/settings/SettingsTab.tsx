@@ -7,6 +7,7 @@ import {
   Hand,
   Palette,
   Pipette,
+  Shield,
   Type,
   Volume2,
 } from 'lucide-react';
@@ -650,6 +651,25 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
           description="Scale all region numbers up or down together"
         />
       </CollapsibleSettingSection>
+      {/* 8. Privacy & Anonymous Analytics */}
+      <SettingSectionCard
+        title="Privacy & Analytics"
+        icon={<Shield size={13} />}
+        testId="settings-section-privacy"
+      >
+        <SettingToggleRow
+          label="Anonymous Usage Analytics"
+          description="Share cookie-less gameplay counts and error categories (never photos, names, or personal data) to help improve Capy Paint"
+          checked={settings.anonymousAnalyticsEnabled !== false}
+          onToggle={() =>
+            updateSetting(
+              'anonymousAnalyticsEnabled',
+              !(settings.anonymousAnalyticsEnabled !== false)
+            )
+          }
+          testId="setting-anonymous-analytics"
+        />
+      </SettingSectionCard>
     </div>
   );
 };
