@@ -386,15 +386,45 @@ export async function runAnalyticsWorkerTests(vite) {
         'https://www.googletagmanager.com/gtag/js?id=G-CAPYTEST01'
       );
       assert.equal(Array.isArray(mockWin.dataLayer), true);
-      const consentCall = mockWin.dataLayer.find((entry) => entry[0] === 'consent');
-      assert.ok(consentCall, 'GA4 must emit Consent Mode v2 default before config');
-      assert.equal(consentCall[2].analytics_storage, 'denied');
-      assert.equal(consentCall[2].ad_storage, 'denied');
+      const consentIdx = mockWin.dataLayer.findIndex((entry) => entry[0] === 'consent');
+      const configIdx = mockWin.dataLayer.findIndex((entry) => entry[0] === 'config');
+      assert.ok(consentIdx >= 0 && configIdx > consentIdx, 'GA4 must emit Consent Mode v2 default before config');
+      const consentCall = mockWin.dataLayer[consentIdx];
+      assert.equal(
+        Object.prototype.toString.call(consentCall),
+        '[object Arguments]',
+        'gtagProxy must push native Arguments objects for gtag.js compatibility'
+      );
+      assert.deepEqual(consentCall[2], {
+        ad_storage: 'denied',
+        ad_user_data: 'denied',
+        ad_personalization: 'denied',
+        analytics_storage: 'denied',
+      });
+      assert.equal(mockWin.dataLayer[configIdx][2].anonymize_ip, true);
       const eventCall = mockWin.dataLayer.find(
         (entry) => entry[0] === 'event' && entry[1] === 'menu_action'
       );
       assert.ok(eventCall, 'GA4 must forward menu_action events');
       assert.equal(eventCall[2].context_primary, 'settings_open');
+
+      // Suppressed on localhost, DNT, GPC, and webdriver
+      assert.equal(
+        clientMod.ensureGa4Initialized({
+          location: { hostname: 'localhost' },
+          navigator: mockNav,
+          explicitGaMeasurementId: 'G-CAPYTEST01',
+        }),
+        null
+      );
+      assert.equal(
+        clientMod.ensureGa4Initialized({
+          location: { hostname: 'capypaint.com' },
+          navigator: { ...mockNav, doNotTrack: '1' },
+          explicitGaMeasurementId: 'G-CAPYTEST01',
+        }),
+        null
+      );
 
       // Batched paint_activity counter aggregates deltas into one event on flush
       clientMod.accumulateGameCounter('paint_activity', 'gallery', 'capybara', 5, { valuePrimary: 5 }, gaRuntime);
@@ -408,9 +438,11 @@ export async function runAnalyticsWorkerTests(vite) {
       assert.equal(paintEv?.count, 12, 'paint_activity deltas must aggregate into a single count');
       assert.equal(paintEv?.valuePrimary, 12);
 
-      // Disabling analytics sets ga-disable-<id> = true immediately
+      // Disabling analytics sets ga-disable-<id> = true and clears pending counters immediately
+      clientMod.accumulateGameCounter('paint_activity', 'gallery', 'capybara', 3, { valuePrimary: 15 }, gaRuntime);
       clientMod.configureGameAnalytics({ enabled: false });
       assert.equal(mockWin['ga-disable-G-CAPYTEST01'], true);
+      assert.equal(clientMod.getQueuedAnalyticsEventsForTest().length, 0);
     } finally {
       clientMod.resetGameAnalyticsForTest();
       if (prevWin === undefined) delete globalThis.window;
