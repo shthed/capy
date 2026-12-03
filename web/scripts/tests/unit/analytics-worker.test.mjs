@@ -397,9 +397,16 @@ export async function runAnalyticsWorkerTests(vite) {
       );
 
       // Cookieless GA4 Consent Mode v2 lazy init, event forwarding, and opt-out flag
+      assert.equal(clientMod.DEFAULT_GA_MEASUREMENT_ID, 'G-PB9QNQCD7Q');
+      assert.equal(clientMod.resolveGaMeasurementId(), 'G-PB9QNQCD7Q');
+      assert.equal(clientMod.resolveGaMeasurementId('G-CAPYTEST01'), 'G-CAPYTEST01');
+      assert.equal(clientMod.resolveGaMeasurementId('off'), null);
+      assert.equal(clientMod.resolveGaMeasurementId('none'), null);
       assert.equal(clientMod.normalizeGaMeasurementId('g-abc12345'), 'G-ABC12345');
       assert.equal(clientMod.normalizeGaMeasurementId('javascript:alert(1)'), null);
       const appendedScripts = [];
+      delete mockWin.dataLayer;
+      delete mockWin.gtag;
       mockDoc.querySelector = () => null;
       mockDoc.createElement = () => ({
         async: false,

@@ -58,7 +58,9 @@ export interface AnalyticsRuntimeEnv {
 }
 
 export const CANONICAL_ANALYTICS_API_URL = 'https://capypaint.com/api/analytics';
+export const DEFAULT_GA_MEASUREMENT_ID = 'G-PB9QNQCD7Q';
 const GA4_MEASUREMENT_ID_RE = /^G-[A-Z0-9]{6,16}$/;
+const GA4_DISABLE_TOKENS = new Set(['off', 'none', 'false', 'disabled']);
 const MAX_QUEUE_SIZE = 25;
 const AUTO_FLUSH_THRESHOLD = 10;
 const FLUSH_INTERVAL_MS = 30_000;
@@ -98,7 +100,15 @@ export function normalizeGaMeasurementId(raw?: string | null): string | null {
 }
 
 export function resolveGaMeasurementId(explicitId?: string): string | null {
-  return normalizeGaMeasurementId(explicitId ?? readEnvFlag('VITE_GA_MEASUREMENT_ID'));
+  const raw = explicitId !== undefined ? explicitId : readEnvFlag('VITE_GA_MEASUREMENT_ID');
+  if (typeof raw === 'string') {
+    const trimmed = raw.trim();
+    if (trimmed.length > 0) {
+      if (GA4_DISABLE_TOKENS.has(trimmed.toLowerCase())) return null;
+      return normalizeGaMeasurementId(trimmed);
+    }
+  }
+  return DEFAULT_GA_MEASUREMENT_ID;
 }
 
 function setGaDisableFlag(measurementId: string | null, disabled: boolean): void {
