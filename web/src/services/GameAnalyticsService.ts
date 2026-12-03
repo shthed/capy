@@ -11,6 +11,8 @@ export type CapyPaintEventName =
   | 'infinite_zoom_trigger'
   | 'cloud_sync_connect'
   | 'tutorial_complete'
+  | 'menu_action'
+  | 'paint_activity'
   | 'client_error';
 
 export type AnalyticsPlatform = 'web' | 'pwa' | 'android_webview' | 'android_twa';
@@ -52,9 +54,11 @@ export interface AnalyticsRuntimeEnv {
   } | null;
   explicitEnabled?: boolean;
   explicitApiUrl?: string;
+  explicitGaMeasurementId?: string;
 }
 
 export const CANONICAL_ANALYTICS_API_URL = 'https://capypaint.com/api/analytics';
+const GA4_MEASUREMENT_ID_RE = /^G-[A-Z0-9]{6,16}$/;
 const MAX_QUEUE_SIZE = 25;
 const AUTO_FLUSH_THRESHOLD = 10;
 const FLUSH_INTERVAL_MS = 30_000;
@@ -72,10 +76,117 @@ let sessionNonce = '';
 let sessionStartedAtMs = 0;
 let sessionStartSent = false;
 let lifecycleBound = false;
+let gaInitializedId: string | null = null;
 let flushTimer: ReturnType<typeof setInterval> | null = null;
 const eventQueue: QueuedAnalyticsEvent[] = [];
 const reportedErrorScopes = new Set<string>();
 let lifecycleCleanup: (() => void) | null = null;
+
+type GtagFn = (...args: unknown[]) => void;
+
+interface GaWindow extends Record<string, unknown> {
+  dataLayer?: unknown[];
+  gtag?: GtagFn;
+}
+
+export function normalizeGaMeasurementId(raw?: string | null): string | null {
+  if (typeof raw !== 'string') return null;
+  const cleaned = raw.trim().toUpperCase();
+  return GA4_MEASUREMENT_ID_RE.test(cleaned) ? cleaned : null;
+}
+
+export function resolveGaMeasurementId(explicitId?: string): string | null {
+  return normalizeGaMeasurementId(explicitId ?? readEnvFlag('VITE_GA_MEASUREMENT_ID'));
+}
+
+function setGaDisableFlag(measurementId: string | null, disabled: boolean): void {
+  if (!measurementId || typeof window === 'undefined') return;
+  try {
+    (window as unknown as GaWindow)[`ga-disable-${measurementId}`] = disabled;
+  } catch {
+    // Ignore read-only window environments
+  }
+}
+
+export function ensureGa4Initialized(runtime?: AnalyticsRuntimeEnv): string | null {
+  if (!shouldEmitAnalytics(runtime)) return null;
+  const measurementId = resolveGaMeasurementId(runtime?.explicitGaMeasurementId);
+  if (!measurementId) return null;
+  if (typeof window === 'undefined' || typeof document === 'undefined') return null;
+
+  setGaDisableFlag(measurementId, false);
+  if (gaInitializedId === measurementId) return measurementId;
+
+  const win = window as unknown as GaWindow;
+  if (!Array.isArray(win.dataLayer)) {
+    win.dataLayer = [];
+  }
+  if (typeof win.gtag !== 'function') {
+    win.gtag = function gtagProxy(...args: unknown[]) {
+      win.dataLayer?.push(args);
+    };
+  }
+
+  // Google Consent Mode v2: cookieless analytics pings with ad storage & personalization denied
+  win.gtag('consent', 'default', {
+    ad_storage: 'denied',
+    ad_user_data: 'denied',
+    ad_personalization: 'denied',
+    analytics_storage: 'denied',
+  });
+  win.gtag('js', new Date());
+  win.gtag('config', measurementId, {
+    anonymize_ip: true,
+    allow_google_signals: false,
+    allow_ad_personalization_signals: false,
+    send_page_view: true,
+  });
+
+  gaInitializedId = measurementId;
+
+  try {
+    const existingScript =
+      typeof document.querySelector === 'function'
+        ? document.querySelector(`script[data-capy-ga4="${measurementId}"]`)
+        : null;
+    if (!existingScript && typeof document.createElement === 'function' && document.head?.appendChild) {
+      const script = document.createElement('script');
+      script.async = true;
+      script.src = `https://www.googletagmanager.com/gtag/js?id=${encodeURIComponent(measurementId)}`;
+      script.setAttribute('data-capy-ga4', measurementId);
+      document.head.appendChild(script);
+    }
+  } catch {
+    // Script injection failure must never disturb gameplay
+  }
+
+  return measurementId;
+}
+
+function forwardEventToGa4(
+  event: QueuedAnalyticsEvent,
+  runtime?: AnalyticsRuntimeEnv
+): void {
+  const measurementId = ensureGa4Initialized(runtime);
+  if (!measurementId || typeof window === 'undefined') return;
+  try {
+    const win = window as unknown as GaWindow;
+    win.gtag?.('event', event.name, {
+      send_to: measurementId,
+      context_primary: event.contextPrimary,
+      context_secondary: event.contextSecondary,
+      event_count: event.count,
+      duration_sec: event.durationSec,
+      value_primary: event.valuePrimary,
+      value_secondary: event.valueSecondary,
+      app_version: APP_VERSION,
+      platform: detectAnalyticsPlatform(),
+      viewport_bucket: detectViewportBucket(),
+    });
+  } catch {
+    // GA4 forwarding must never throw
+  }
+}
 
 function generateSessionNonce(): string {
   try {
@@ -244,11 +355,15 @@ export function shouldEmitAnalytics(runtime?: AnalyticsRuntimeEnv): boolean {
 
 export function configureGameAnalytics(options: { enabled: boolean }): void {
   analyticsEnabled = Boolean(options.enabled);
+  const configuredGaId = gaInitializedId ?? resolveGaMeasurementId();
   if (!analyticsEnabled) {
+    setGaDisableFlag(configuredGaId, true);
     eventQueue.length = 0;
+    pendingCounters.clear();
     stopFlushTimer();
     return;
   }
+  setGaDisableFlag(configuredGaId, false);
   bindLifecycleOnce();
 }
 
@@ -262,7 +377,7 @@ function stopFlushTimer(): void {
 function ensureFlushTimer(): void {
   if (flushTimer !== null) return;
   flushTimer = setInterval(() => {
-    if (eventQueue.length > 0) {
+    if (eventQueue.length > 0 || pendingCounters.size > 0) {
       void flushGameAnalytics(false);
     }
   }, FLUSH_INTERVAL_MS);
@@ -310,6 +425,7 @@ export function startGameAnalyticsSession(runtime?: AnalyticsRuntimeEnv): void {
   if (!shouldEmitAnalytics(runtime)) return;
   sessionStartSent = true;
   sessionStartedAtMs = Date.now();
+  ensureGa4Initialized(runtime);
   trackGameEvent('session_start', {}, runtime);
   void flushGameAnalytics(false, runtime);
 }
@@ -321,10 +437,7 @@ export function trackGameEvent(
 ): boolean {
   if (!shouldEmitAnalytics(runtime)) return false;
 
-  if (eventQueue.length >= MAX_QUEUE_SIZE) {
-    eventQueue.shift();
-  }
-  eventQueue.push({
+  const event: QueuedAnalyticsEvent = {
     name,
     contextPrimary: sanitizeClientSlug(input.contextPrimary, 'none'),
     contextSecondary: sanitizeClientSlug(input.contextSecondary, 'none'),
@@ -332,7 +445,13 @@ export function trackGameEvent(
     durationSec: Math.max(0, Math.min(86400, finiteOr(input.durationSec, 0))),
     valuePrimary: finiteOr(input.valuePrimary, 0),
     valueSecondary: finiteOr(input.valueSecondary, 0),
-  });
+  };
+
+  if (eventQueue.length >= MAX_QUEUE_SIZE) {
+    eventQueue.shift();
+  }
+  eventQueue.push(event);
+  forwardEventToGa4(event, runtime);
 
   ensureFlushTimer();
   if (eventQueue.length >= AUTO_FLUSH_THRESHOLD) {
@@ -355,16 +474,73 @@ export function trackClientErrorScope(scope: string, runtime?: AnalyticsRuntimeE
   );
 }
 
+const pendingCounters = new Map<string, QueuedAnalyticsEvent>();
+
+function drainPendingCounters(runtime?: AnalyticsRuntimeEnv): void {
+  if (pendingCounters.size === 0) return;
+  for (const ev of pendingCounters.values()) {
+    if (eventQueue.length >= MAX_QUEUE_SIZE) {
+      eventQueue.shift();
+    }
+    eventQueue.push(ev);
+    forwardEventToGa4(ev, runtime);
+  }
+  pendingCounters.clear();
+}
+
+/**
+ * Aggregates high-frequency gameplay deltas (e.g. regions painted) in memory and emits
+ * a single combined event on the next flush (30s interval, unload, or explicit flush).
+ */
+export function accumulateGameCounter(
+  name: CapyPaintEventName,
+  contextPrimary: string,
+  contextSecondary: string,
+  deltaCount: number,
+  extra: Pick<AnalyticsEventInput, 'valuePrimary' | 'valueSecondary' | 'durationSec'> = {},
+  runtime?: AnalyticsRuntimeEnv
+): boolean {
+  if (!shouldEmitAnalytics(runtime)) return false;
+  const safeDelta = Math.max(1, Math.min(1000, Math.round(finiteOr(deltaCount, 1))));
+  const cleanPrimary = sanitizeClientSlug(contextPrimary, 'none');
+  const cleanSecondary = sanitizeClientSlug(contextSecondary, 'none');
+  const key = `${name}:${cleanPrimary}:${cleanSecondary}`;
+  const existing = pendingCounters.get(key);
+  if (existing) {
+    existing.count = Math.min(1000, existing.count + safeDelta);
+    if (extra.valuePrimary !== undefined) existing.valuePrimary = finiteOr(extra.valuePrimary, existing.valuePrimary);
+    if (extra.valueSecondary !== undefined) existing.valueSecondary = finiteOr(extra.valueSecondary, existing.valueSecondary);
+    if (extra.durationSec !== undefined) existing.durationSec = Math.min(86400, existing.durationSec + Math.max(0, finiteOr(extra.durationSec, 0)));
+  } else {
+    if (pendingCounters.size >= MAX_QUEUE_SIZE) {
+      drainPendingCounters(runtime);
+    }
+    pendingCounters.set(key, {
+      name,
+      contextPrimary: cleanPrimary,
+      contextSecondary: cleanSecondary,
+      count: safeDelta,
+      durationSec: Math.max(0, Math.min(86400, finiteOr(extra.durationSec, 0))),
+      valuePrimary: finiteOr(extra.valuePrimary, 0),
+      valueSecondary: finiteOr(extra.valueSecondary, 0),
+    });
+  }
+  ensureFlushTimer();
+  return true;
+}
+
 export async function flushGameAnalytics(
   preferBeacon = false,
   runtime?: AnalyticsRuntimeEnv,
   fetchImpl?: typeof fetch
 ): Promise<boolean> {
-  if (eventQueue.length === 0) return false;
   if (!shouldEmitAnalytics(runtime)) {
     eventQueue.length = 0;
+    pendingCounters.clear();
     return false;
   }
+  drainPendingCounters(runtime);
+  if (eventQueue.length === 0) return false;
 
   const batch = eventQueue.splice(0, MAX_QUEUE_SIZE);
   const url = resolveAnalyticsApiUrl(runtime?.explicitApiUrl, runtime?.location);
@@ -412,7 +588,7 @@ export async function flushGameAnalytics(
 }
 
 export function getQueuedAnalyticsEventsForTest(): ReadonlyArray<QueuedAnalyticsEvent> {
-  return eventQueue.map((item) => ({ ...item }));
+  return [...eventQueue, ...pendingCounters.values()].map((item) => ({ ...item }));
 }
 
 export function resetGameAnalyticsForTest(): void {
@@ -420,7 +596,9 @@ export function resetGameAnalyticsForTest(): void {
   sessionNonce = '';
   sessionStartedAtMs = 0;
   sessionStartSent = false;
+  gaInitializedId = null;
   eventQueue.length = 0;
+  pendingCounters.clear();
   reportedErrorScopes.clear();
   stopFlushTimer();
   if (lifecycleCleanup) {

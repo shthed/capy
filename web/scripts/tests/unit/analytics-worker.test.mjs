@@ -349,6 +349,68 @@ export async function runAnalyticsWorkerTests(vite) {
         2,
         'Returning visible and hiding again should emit a new session_end beacon'
       );
+
+      // Cookieless GA4 Consent Mode v2 lazy init, event forwarding, and opt-out flag
+      assert.equal(clientMod.normalizeGaMeasurementId('g-abc12345'), 'G-ABC12345');
+      assert.equal(clientMod.normalizeGaMeasurementId('javascript:alert(1)'), null);
+      const appendedScripts = [];
+      mockDoc.querySelector = () => null;
+      mockDoc.createElement = () => ({
+        async: false,
+        src: '',
+        attrs: {},
+        setAttribute(k, v) {
+          this.attrs[k] = v;
+        },
+      });
+      mockDoc.head = {
+        appendChild(el) {
+          appendedScripts.push(el);
+        },
+      };
+      const gaRuntime = {
+        location: { hostname: 'capypaint.com' },
+        navigator: mockNav,
+        explicitGaMeasurementId: 'G-CAPYTEST01',
+      };
+      clientMod.resetGameAnalyticsForTest();
+      clientMod.configureGameAnalytics({ enabled: true });
+      clientMod.trackGameEvent(
+        'menu_action',
+        { contextPrimary: 'settings_open', contextSecondary: 'settings' },
+        gaRuntime
+      );
+      assert.equal(appendedScripts.length, 1);
+      assert.equal(
+        appendedScripts[0].src,
+        'https://www.googletagmanager.com/gtag/js?id=G-CAPYTEST01'
+      );
+      assert.equal(Array.isArray(mockWin.dataLayer), true);
+      const consentCall = mockWin.dataLayer.find((entry) => entry[0] === 'consent');
+      assert.ok(consentCall, 'GA4 must emit Consent Mode v2 default before config');
+      assert.equal(consentCall[2].analytics_storage, 'denied');
+      assert.equal(consentCall[2].ad_storage, 'denied');
+      const eventCall = mockWin.dataLayer.find(
+        (entry) => entry[0] === 'event' && entry[1] === 'menu_action'
+      );
+      assert.ok(eventCall, 'GA4 must forward menu_action events');
+      assert.equal(eventCall[2].context_primary, 'settings_open');
+
+      // Batched paint_activity counter aggregates deltas into one event on flush
+      clientMod.accumulateGameCounter('paint_activity', 'gallery', 'capybara', 5, { valuePrimary: 5 }, gaRuntime);
+      clientMod.accumulateGameCounter('paint_activity', 'gallery', 'capybara', 7, { valuePrimary: 12 }, gaRuntime);
+      const postedBatches = [];
+      await clientMod.flushGameAnalytics(false, gaRuntime, async (_url, init) => {
+        postedBatches.push(JSON.parse(String(init?.body || '{}')));
+        return new Response(null, { status: 204 });
+      });
+      const paintEv = postedBatches[0]?.events?.find((e) => e.name === 'paint_activity');
+      assert.equal(paintEv?.count, 12, 'paint_activity deltas must aggregate into a single count');
+      assert.equal(paintEv?.valuePrimary, 12);
+
+      // Disabling analytics sets ga-disable-<id> = true immediately
+      clientMod.configureGameAnalytics({ enabled: false });
+      assert.equal(mockWin['ga-disable-G-CAPYTEST01'], true);
     } finally {
       clientMod.resetGameAnalyticsForTest();
       if (prevWin === undefined) delete globalThis.window;
