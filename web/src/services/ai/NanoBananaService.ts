@@ -1735,13 +1735,13 @@ async function decodeBlobWithBrowserCanvas(blob: Blob): Promise<{
     } catch (err) {
       throw new NanoBananaError('INVALID_IMAGE', 'Failed to decode image.', false, err);
     }
+    const canvas = document.createElement('canvas');
     try {
       const width = bitmap.width;
       const height = bitmap.height;
       if (width <= 0 || height <= 0) {
         throw new NanoBananaError('INVALID_IMAGE', 'Decoded image has invalid dimensions.', false);
       }
-      const canvas = document.createElement('canvas');
       canvas.width = width;
       canvas.height = height;
       const ctx = canvas.getContext('2d');
@@ -1753,6 +1753,8 @@ async function decodeBlobWithBrowserCanvas(blob: Blob): Promise<{
       return { rgba: imageData.data, width, height };
     } finally {
       bitmap.close();
+      canvas.width = 0;
+      canvas.height = 0;
     }
   }
 
@@ -1770,15 +1772,20 @@ async function decodeBlobWithBrowserCanvas(blob: Blob): Promise<{
       throw new NanoBananaError('INVALID_IMAGE', 'Decoded image has invalid dimensions.', false);
     }
     const canvas = document.createElement('canvas');
-    canvas.width = width;
-    canvas.height = height;
-    const ctx = canvas.getContext('2d');
-    if (!ctx) {
-      throw new NanoBananaError('INVALID_IMAGE', 'Canvas 2D context unavailable.', false);
+    try {
+      canvas.width = width;
+      canvas.height = height;
+      const ctx = canvas.getContext('2d');
+      if (!ctx) {
+        throw new NanoBananaError('INVALID_IMAGE', 'Canvas 2D context unavailable.', false);
+      }
+      ctx.drawImage(img, 0, 0);
+      const imageData = ctx.getImageData(0, 0, width, height);
+      return { rgba: imageData.data, width, height };
+    } finally {
+      canvas.width = 0;
+      canvas.height = 0;
     }
-    ctx.drawImage(img, 0, 0);
-    const imageData = ctx.getImageData(0, 0, width, height);
-    return { rgba: imageData.data, width, height };
   } finally {
     URL.revokeObjectURL(objectUrl);
   }

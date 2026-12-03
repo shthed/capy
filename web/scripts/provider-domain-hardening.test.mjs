@@ -64,6 +64,9 @@ export async function runProviderDomainHardeningTests(vite) {
       codecMod,
       telemetryMod,
       keysMod,
+      nativeBridgeMod,
+      appleClientMod,
+      microsoftClientMod,
     ] = await Promise.all([
       vite.ssrLoadModule('/src/services/providers/ProviderRegistry.ts'),
       vite.ssrLoadModule('/src/services/auth/AuthManager.ts'),
@@ -76,6 +79,9 @@ export async function runProviderDomainHardeningTests(vite) {
       vite.ssrLoadModule('/src/services/CapyCodec.ts'),
       vite.ssrLoadModule('/src/services/telemetry.ts'),
       vite.ssrLoadModule('/src/services/storage/StorageKeys.ts'),
+      vite.ssrLoadModule('/src/services/NativeBridge.ts'),
+      vite.ssrLoadModule('/src/services/providers/AppleCloudSyncClient.ts'),
+      vite.ssrLoadModule('/src/services/providers/MicrosoftCloudSyncClient.ts'),
     ]);
 
     // -----------------------------------------------------------------------
@@ -1089,6 +1095,63 @@ export async function runProviderDomainHardeningTests(vite) {
         scopes.includes('PlayGamesAndroidDriver.decodeChunkBase64'),
         true,
         'assembleBase64Chunks catch must call reportSwallowed'
+      );
+
+      // PlayGamesAndroidDriver.signOut clears cached native Play Games state via NativeBridge.signOutPlayGames()
+      let nativeSignOutCalls = 0;
+      globalThis.window.CapyAndroid = {
+        signOutPlayGames: () => {
+          nativeSignOutCalls += 1;
+        },
+        shareFile: () => {
+          throw new Error('ANDROID_SHARE_UNAVAILABLE');
+        },
+      };
+      const pgDriver = new driversMod.PlayGamesAndroidDriver();
+      await pgDriver.signOut();
+      assert.equal(
+        nativeSignOutCalls,
+        1,
+        'PlayGamesAndroidDriver.signOut() must invoke NativeBridge.signOutPlayGames()'
+      );
+
+      // NativeBridge.exportOrShareFile reports bridge exceptions and rejects cleanly for callers/fallbacks
+      telemetryMod.clearSwallowedErrorLog();
+      await assert.rejects(
+        () =>
+          nativeBridgeMod.NativeBridge.exportOrShareFile({
+            title: 'Backup',
+            fileName: 'backup.capy',
+            mimeType: 'application/octet-stream',
+            data: new Uint8Array([1, 2, 3]),
+          }),
+        /ANDROID_SHARE_UNAVAILABLE/
+      );
+      assert.equal(
+        telemetryMod
+          .getSwallowedErrorLog()
+          .some((e) => e.scope === 'NativeBridge.exportOrShareFile.shareFile'),
+        true,
+        'NativeBridge.exportOrShareFile must log CapyAndroid.shareFile failure via reportSwallowed'
+      );
+      delete globalThis.window.CapyAndroid;
+
+      // Apple & Microsoft CloudSyncClient corrupt-JSON / storage catches must reportSwallowed
+      telemetryMod.clearSwallowedErrorLog();
+      ss.setItem(appleClientMod.APPLE_SESSION_STORAGE_KEY, '{corrupt-apple-json');
+      assert.equal(appleClientMod.loadCachedAppleSession(), null);
+      ss.setItem(microsoftClientMod.MICROSOFT_TOKEN_STORAGE_KEY, '{corrupt-ms-json');
+      assert.equal(microsoftClientMod.loadCachedMicrosoftSession(), null);
+      const clientScopes = telemetryMod.getSwallowedErrorLog().map((e) => e.scope);
+      assert.equal(
+        clientScopes.includes('AppleCloudSyncClient.loadCachedSession'),
+        true,
+        'AppleCloudSyncClient.loadCachedSession must report corrupt sessionStorage via reportSwallowed'
+      );
+      assert.equal(
+        clientScopes.includes('MicrosoftCloudSyncClient.loadCachedSession'),
+        true,
+        'MicrosoftCloudSyncClient.loadCachedSession must report corrupt sessionStorage via reportSwallowed'
       );
     }
   } finally {

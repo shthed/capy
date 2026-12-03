@@ -708,9 +708,9 @@ export const PuzzleCanvas: React.FC<PuzzleCanvasProps> = React.memo(({
   initialPanOffsetX = 0,
   initialPanOffsetY = 0,
   isGenerating = false,
-  detailedProgress = false,
-  generationProgress = 0,
-  generationStepIndex = 1,
+  detailedProgress: _detailedProgress = false,
+  generationProgress: _generationProgress = 0,
+  generationStepIndex: _generationStepIndex = 1,
   replayFollowRegionId = null,
   replayFollowSequence = null,
   replayFollowStep = 0,
@@ -938,9 +938,30 @@ export const PuzzleCanvas: React.FC<PuzzleCanvasProps> = React.memo(({
   snapZoomLevelsRef.current = snapZoomLevels;
   reducedMotionRef.current = reducedMotion;
 
-  // Pre-allocated scratch vectors for zero-allocation hot zoom/pan gesture math
+  // Pre-allocated scratch vectors for zero-allocation hot zoom/pan/pointer math
   const gestureRawOffsetRef = useRef<{ x: number; y: number }>({ x: 0, y: 0 });
   const gestureClampedOffsetRef = useRef<{ x: number; y: number }>({ x: 0, y: 0 });
+  const pointerCoordScratchARef = useRef<{
+    x: number;
+    y: number;
+    screenX: number;
+    screenY: number;
+    effScale: number;
+  }>({ x: 0, y: 0, screenX: 0, screenY: 0, effScale: 1 });
+  const pointerCoordScratchBRef = useRef<{
+    x: number;
+    y: number;
+    screenX: number;
+    screenY: number;
+    effScale: number;
+  }>({ x: 0, y: 0, screenX: 0, screenY: 0, effScale: 1 });
+  const pointerCoordScratchCRef = useRef<{
+    x: number;
+    y: number;
+    screenX: number;
+    screenY: number;
+    effScale: number;
+  }>({ x: 0, y: 0, screenX: 0, screenY: 0, effScale: 1 });
 
   // Interactive feedback dot (stored in ref + demand-driven rAF loop; zero React state updates)
   const tapDotRef = useRef<{ x: number; y: number; alpha: number; lastTimeMs: number }>({
@@ -1410,6 +1431,7 @@ export const PuzzleCanvas: React.FC<PuzzleCanvasProps> = React.memo(({
     }
 
     let animId: number;
+    let completed = false;
     const duration = 280;
     const startTime = performance.now();
 
@@ -1422,17 +1444,24 @@ export const PuzzleCanvas: React.FC<PuzzleCanvasProps> = React.memo(({
       scaleRef.current = nextScale;
       offsetRef.current.x = nextX;
       offsetRef.current.y = nextY;
-      setScale(nextScale);
-      setOffset({ x: nextX, y: nextY });
-      onViewExtentChangedRef.current?.(nextScale, nextX, nextY, w, h);
+      scheduleCanvasRedraw();
       if (t < 1) {
         animId = requestAnimationFrame(stepZoomOut);
+      } else {
+        completed = true;
+        commitTransformState(true);
+        onViewExtentChangedRef.current?.(nextScale, nextX, nextY, w, h);
       }
     };
 
     animId = requestAnimationFrame(stepZoomOut);
-    return () => cancelAnimationFrame(animId);
-  }, [resetViewTrigger, stopMomentum, cancelFocusAnimation]);
+    return () => {
+      cancelAnimationFrame(animId);
+      if (!completed) {
+        commitTransformState(true);
+      }
+    };
+  }, [resetViewTrigger, stopMomentum, cancelFocusAnimation, scheduleCanvasRedraw, commitTransformState]);
 
   // Handle crisp keyboard pan steps (Arrow keys / WASD) clamped via clampCanvasOffset
   useIsomorphicLayoutEffect(() => {
@@ -1675,6 +1704,8 @@ export const PuzzleCanvas: React.FC<PuzzleCanvasProps> = React.memo(({
     followVelRef.current.vx = 0;
     followVelRef.current.vy = 0;
 
+    let hasUncommittedFollowMove = false;
+    let lastFollowCommitMs = lastTime;
     const stepFollow = (now: number) => {
       const dt = Math.min(64, Math.max(0, now - lastTime));
       lastTime = now;
@@ -1816,11 +1847,21 @@ export const PuzzleCanvas: React.FC<PuzzleCanvasProps> = React.memo(({
             const nextY = anchor.y + (dy + tempY) * exp;
             offsetRef.current.x = nextX;
             offsetRef.current.y = nextY;
-            setOffset({ x: nextX, y: nextY });
-            onViewExtentChangedRef.current?.(curScale, nextX, nextY, w, h);
-          } else if (dist > 0) {
+            hasUncommittedFollowMove = true;
+            scheduleCanvasRedraw();
+            if (now - lastFollowCommitMs >= 120) {
+              lastFollowCommitMs = now;
+              hasUncommittedFollowMove = false;
+              commitTransformState(true);
+            }
+          } else if (dist > 0 || hasUncommittedFollowMove) {
             vel.vx = 0;
             vel.vy = 0;
+            if (hasUncommittedFollowMove) {
+              lastFollowCommitMs = now;
+              hasUncommittedFollowMove = false;
+              commitTransformState(true);
+            }
           }
         }
       }
@@ -1829,8 +1870,13 @@ export const PuzzleCanvas: React.FC<PuzzleCanvasProps> = React.memo(({
     };
 
     animId = requestAnimationFrame(stepFollow);
-    return () => cancelAnimationFrame(animId);
-  }, [isSmoothFollowingReplay, puzzle]);
+    return () => {
+      cancelAnimationFrame(animId);
+      if (hasUncommittedFollowMove) {
+        commitTransformState(true);
+      }
+    };
+  }, [isSmoothFollowingReplay, puzzle, scheduleCanvasRedraw, commitTransformState]);
 
   // Demand-driven tap dot decay rAF loop (zero React state updates; sleeps completely when expired)
   const stepTapDotRef = useRef<(now: number) => void>(() => {});
@@ -1963,7 +2009,8 @@ export const PuzzleCanvas: React.FC<PuzzleCanvasProps> = React.memo(({
       }
       baseCanvasRef.current.width = width;
       baseCanvasRef.current.height = height;
-      const baseCtx = baseCanvasRef.current.getContext('2d')!;
+      const baseCtx = baseCanvasRef.current.getContext('2d');
+      if (!baseCtx) return;
       const imgData = baseCtx.createImageData(width, height);
       const data = imgData.data;
       const srcPixels = sourcePixelsRef.current;
@@ -2003,10 +2050,11 @@ export const PuzzleCanvas: React.FC<PuzzleCanvasProps> = React.memo(({
       return;
     }
 
+    if (!baseCanvasRef.current || !baseImageDataRef.current) return;
     applyIncrementalBaseCanvasUpdate(
       puzzle,
-      baseCanvasRef.current!,
-      baseImageDataRef.current!,
+      baseCanvasRef.current,
+      baseImageDataRef.current,
       sourcePixelsRef.current,
       paletteByIdRef.current,
       worldRegionByIdRef.current,
@@ -2052,7 +2100,11 @@ export const PuzzleCanvas: React.FC<PuzzleCanvasProps> = React.memo(({
       highlightImageDataRef.current = null;
     }
 
-    const hCtx = highlightCanvasRef.current.getContext('2d')!;
+    const hCtx = highlightCanvasRef.current.getContext('2d');
+    if (!hCtx) {
+      hasHighlightPixelsRef.current = false;
+      return;
+    }
     let imgData = highlightImageDataRef.current;
     if (!imgData || imgData.width !== width || imgData.height !== height) {
       imgData = hCtx.createImageData(width, height);
@@ -2116,9 +2168,17 @@ export const PuzzleCanvas: React.FC<PuzzleCanvasProps> = React.memo(({
 
   // 4. Lazily build alpha-masked preview canvas for organic cutouts (Preview & Free Colour multiply)
   useEffect(() => {
-    if (!puzzle || !hasTransparentMaskRef.current) {
+    const releaseMaskedPreviewCanvas = () => {
+      if (maskedPreviewCanvasRef.current) {
+        maskedPreviewCanvasRef.current.width = 0;
+        maskedPreviewCanvasRef.current.height = 0;
+        maskedPreviewCanvasRef.current = null;
+      }
       lastMaskedPreviewPuzzleRef.current = null;
       lastMaskedPreviewImageRef.current = null;
+    };
+    if (!puzzle || !hasTransparentMaskRef.current) {
+      releaseMaskedPreviewCanvas();
       return;
     }
     const needsMaskedPreview = Boolean(
@@ -2130,13 +2190,7 @@ export const PuzzleCanvas: React.FC<PuzzleCanvasProps> = React.memo(({
       !sourceImage.complete ||
       (sourceImage.naturalWidth <= 0 && sourceImage.width <= 0)
     ) {
-      if (
-        lastMaskedPreviewPuzzleRef.current !== puzzle ||
-        lastMaskedPreviewImageRef.current !== sourceImage
-      ) {
-        lastMaskedPreviewPuzzleRef.current = null;
-        lastMaskedPreviewImageRef.current = null;
-      }
+      releaseMaskedPreviewCanvas();
       return;
     }
     if (
@@ -2165,6 +2219,12 @@ export const PuzzleCanvas: React.FC<PuzzleCanvasProps> = React.memo(({
     if (!puzzle || !isRegionSelectionMode || !selectedRegionIds || selectedRegionIds.size === 0) {
       let hadAny = hasSelectionPixelsRef.current;
       hasSelectionPixelsRef.current = false;
+      if (selectionCanvasRef.current) {
+        selectionCanvasRef.current.width = 0;
+        selectionCanvasRef.current.height = 0;
+        selectionCanvasRef.current = null;
+      }
+      selectionImageDataRef.current = null;
       for (const cache of layerCachesRef.current.values()) {
         if (cache.hasSelectionPixels) {
           cache.hasSelectionPixels = false;
@@ -2180,6 +2240,12 @@ export const PuzzleCanvas: React.FC<PuzzleCanvasProps> = React.memo(({
     const rootAllowed = selectionLayerId === undefined || selectionLayerId === null;
     if (!rootAllowed) {
       hasSelectionPixelsRef.current = false;
+      if (selectionCanvasRef.current) {
+        selectionCanvasRef.current.width = 0;
+        selectionCanvasRef.current.height = 0;
+        selectionCanvasRef.current = null;
+      }
+      selectionImageDataRef.current = null;
       scheduleCanvasRedraw();
       return;
     }
@@ -2509,9 +2575,13 @@ export const PuzzleCanvas: React.FC<PuzzleCanvasProps> = React.memo(({
     onViewExtentChangedRef.current?.(scale, offset.x, offset.y, w, h);
   }, [scale, offset]);
 
-  // Coordinate conversion helper
+  // Coordinate conversion helper (supports optional scratch output to avoid per-event heap objects)
   const screenToCanvasCoords = useCallback(
-    (clientX: number, clientY: number) => {
+    (
+      clientX: number,
+      clientY: number,
+      out?: { x: number; y: number; screenX: number; screenY: number; effScale: number }
+    ) => {
       const container = containerRef.current;
       if (!container || !puzzle) return null;
 
@@ -2532,6 +2602,14 @@ export const PuzzleCanvas: React.FC<PuzzleCanvasProps> = React.memo(({
       const canvasX = (screenX - offsetRef.current.x - baseOffsetX) / effScale;
       const canvasY = (screenY - offsetRef.current.y - baseOffsetY) / effScale;
 
+      if (out) {
+        out.x = canvasX;
+        out.y = canvasY;
+        out.screenX = screenX;
+        out.screenY = screenY;
+        out.effScale = effScale;
+        return out;
+      }
       return { x: canvasX, y: canvasY, screenX, screenY, effScale };
     },
     [puzzle, getCachedCanvasRect]
@@ -3015,10 +3093,6 @@ export const PuzzleCanvas: React.FC<PuzzleCanvasProps> = React.memo(({
       reducedMotion,
       hintIntensity,
       displayNumberMap,
-      isGenerating,
-      detailedProgress,
-      generationProgress,
-      generationStepIndex,
       coopRippleBuffer,
     ]
   );
@@ -3313,7 +3387,7 @@ export const PuzzleCanvas: React.FC<PuzzleCanvasProps> = React.memo(({
     totalDragDistanceRef.current = 0;
 
     // Detect if pointer touched inside image bounds or on the canvas background
-    const coords = screenToCanvasCoords(e.clientX, e.clientY);
+    const coords = screenToCanvasCoords(e.clientX, e.clientY, pointerCoordScratchARef.current);
     const isInsideImage = Boolean(
       coords &&
       puzzle &&
@@ -3501,8 +3575,12 @@ export const PuzzleCanvas: React.FC<PuzzleCanvasProps> = React.memo(({
     const dy = e.clientY - lastPointerPosRef.current.y;
     totalDragDistanceRef.current += Math.hypot(dx, dy);
 
-    const prevCoords = screenToCanvasCoords(lastPointerPosRef.current.x, lastPointerPosRef.current.y);
-    const currCoords = screenToCanvasCoords(e.clientX, e.clientY);
+    const prevCoords = screenToCanvasCoords(
+      lastPointerPosRef.current.x,
+      lastPointerPosRef.current.y,
+      pointerCoordScratchARef.current
+    );
+    const currCoords = screenToCanvasCoords(e.clientX, e.clientY, pointerCoordScratchBRef.current);
 
     lastPointerPosRef.current.x = e.clientX;
     lastPointerPosRef.current.y = e.clientY;
@@ -3516,7 +3594,11 @@ export const PuzzleCanvas: React.FC<PuzzleCanvasProps> = React.memo(({
         if (totalDragDistanceRef.current >= 6) {
           const startCoords = paintedInGestureRef.current
             ? prevCoords
-            : screenToCanvasCoords(dragStartRef.current.x, dragStartRef.current.y) || prevCoords;
+            : screenToCanvasCoords(
+                dragStartRef.current.x,
+                dragStartRef.current.y,
+                pointerCoordScratchCRef.current
+              ) || prevCoords;
           hitTestAndSelectLine(startCoords.x, startCoords.y, currCoords.x, currCoords.y, currCoords.effScale);
           paintedInGestureRef.current = true;
           triggerTapDot(currCoords.x, currCoords.y);
@@ -3729,7 +3811,7 @@ export const PuzzleCanvas: React.FC<PuzzleCanvasProps> = React.memo(({
       if (isPreviewMode) {
         onTogglePreview();
       } else if (!alreadyPaintedInGesture) {
-        const coords = screenToCanvasCoords(e.clientX, e.clientY);
+        const coords = screenToCanvasCoords(e.clientX, e.clientY, pointerCoordScratchARef.current);
         if (coords && puzzle) {
           triggerTapDot(coords.x, coords.y);
           onPuzzleInteractionRef.current?.();

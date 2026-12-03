@@ -598,6 +598,7 @@ export class PlayGamesAndroidDriver implements CloudProviderDriver {
   async signOut(): Promise<void> {
     this.activeProfile = null;
     setExplicitlySignedOut(true);
+    NativeBridge.signOutPlayGames();
   }
 
   async readManifest(): Promise<CloudLibraryManifestV2 | null> {

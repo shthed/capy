@@ -799,6 +799,7 @@ class CapyAndroidBridgeTest {
             "isPlayGamesConfigured",
             "requestCloudSnapshotPull",
             "signInPlayGames",
+            "signOutPlayGames",
             "consumePendingSharedImage",
             "openExternalOAuth",
             "consumePendingDeepLink",
@@ -812,7 +813,7 @@ class CapyAndroidBridgeTest {
             .map { it.name }
             .toSet()
         assertEquals(expectedMethods, actualMethods)
-        assertEquals(19, actualMethods.size)
+        assertEquals(20, actualMethods.size)
     }
 
     @Test
@@ -825,9 +826,11 @@ class CapyAndroidBridgeTest {
         val cloudDir = tempFolder.newFolder("delegate_cloud")
         var savedSlot: String? = null
         var pulledSlot: String? = null
+        var signedOutCalls = 0
         val playGamesDelegate = PlayGamesSnapshotDelegate(
             context = ContextWrapper(null),
             cloudDirProvider = { cloudDir },
+            onSignOutPlayGames = { signedOutCalls += 1 },
             onSaveCloudSnapshot = { slot, _ -> savedSlot = slot },
             onRequestCloudSnapshotPull = { slot -> pulledSlot = slot },
             isPlayGamesConfiguredProvider = { true },
@@ -840,6 +843,10 @@ class CapyAndroidBridgeTest {
         assertEquals("QUFB", playGamesDelegate.loadCloudBinaryChunk("pgblob_art", 0))
         assertTrue(playGamesDelegate.requestCloudSnapshotPull("pgblob_art_part_0"))
         assertEquals("pgblob_art_part_0", pulledSlot)
+        playGamesDelegate.signOutPlayGames()
+        assertEquals(1, signedOutCalls)
+        assertNull(playGamesDelegate.loadCloudSnapshot("capy_cloud_manifest_v2"))
+        assertNull(playGamesDelegate.loadCloudBinaryChunk("pgblob_art", 0))
 
         assertEquals(
             CapyAndroidBridge.resolveHapticSpec("success"),

@@ -763,6 +763,10 @@ export async function handleCoopWelcomeTokenAction(
     setPaintedRegionColors: Dispatch<SetStateAction<Map<number, number>>>;
     setActiveColorId: Dispatch<SetStateAction<number>>;
     setSnapshots: Dispatch<SetStateAction<SavedSnapshot[]>>;
+    syncUndoStack?: (entries: never[]) => void;
+    syncRedoStack?: (entries: never[]) => void;
+    setHintRegionId?: Dispatch<SetStateAction<number | null>>;
+    onEpochAdvancedReset?: () => void;
   }
 ): Promise<void> {
   try {
@@ -815,6 +819,12 @@ export async function handleCoopWelcomeTokenAction(
     };
     deps.setFilledRegionIds(merged.nextFilled);
     deps.setPaintedRegionColors(merged.nextPainted);
+    if (merged.epochAdvanced) {
+      deps.syncUndoStack?.([]);
+      deps.syncRedoStack?.([]);
+      deps.setHintRegionId?.(null);
+      deps.onEpochAdvancedReset?.();
+    }
 
     if (cur.activeSnapshotId) {
       const updatedSave = persistCoopSnapshotProgress({
@@ -866,6 +876,10 @@ export interface UseCoopSessionOptions {
   setPaintedRegionColors: Dispatch<SetStateAction<Map<number, number>>>;
   setActiveColorId: Dispatch<SetStateAction<number>>;
   setSnapshots: Dispatch<SetStateAction<SavedSnapshot[]>>;
+  syncUndoStack?: (entries: never[]) => void;
+  syncRedoStack?: (entries: never[]) => void;
+  setHintRegionId?: Dispatch<SetStateAction<number | null>>;
+  onEpochAdvancedReset?: () => void;
 }
 
 export interface UseCoopSessionResult {
@@ -912,6 +926,10 @@ export function useCoopSession(options: UseCoopSessionOptions): UseCoopSessionRe
     setPaintedRegionColors,
     setActiveColorId,
     setSnapshots,
+    syncUndoStack,
+    syncRedoStack,
+    setHintRegionId,
+    onEpochAdvancedReset,
   } = options;
 
   const realtimeRoom = useRealtimeRoomProvider();
@@ -929,6 +947,10 @@ export function useCoopSession(options: UseCoopSessionOptions): UseCoopSessionRe
   }, [puzzle]);
   const unifiedWorldByIdRef = useLatest(unifiedWorldById);
   const loadSampleRef = useLatest(loadSampleFromPrebakedOrGenerate);
+  const syncUndoStackRef = useLatest(syncUndoStack);
+  const syncRedoStackRef = useLatest(syncRedoStack);
+  const setHintRegionIdRef = useLatest(setHintRegionId);
+  const onEpochAdvancedResetRef = useLatest(onEpochAdvancedReset);
   const prevCoopSnapRef = useRef<string | null>(null);
   const prevCoopResetEpochRef = useRef<number>(0);
 
@@ -1075,6 +1097,10 @@ export function useCoopSession(options: UseCoopSessionOptions): UseCoopSessionRe
         setPaintedRegionColors,
         setActiveColorId,
         setSnapshots,
+        syncUndoStack: (...args) => syncUndoStackRef.current?.(...args),
+        syncRedoStack: (...args) => syncRedoStackRef.current?.(...args),
+        setHintRegionId: (next) => setHintRegionIdRef.current?.(next),
+        onEpochAdvancedReset: () => onEpochAdvancedResetRef.current?.(),
       });
     });
 
@@ -1094,6 +1120,10 @@ export function useCoopSession(options: UseCoopSessionOptions): UseCoopSessionRe
     puzzleRef,
     unifiedWorldByIdRef,
     loadSampleRef,
+    syncUndoStackRef,
+    syncRedoStackRef,
+    setHintRegionIdRef,
+    onEpochAdvancedResetRef,
     setFilledRegionIds,
     setPaintedRegionColors,
     setActiveColorId,
@@ -1222,12 +1252,17 @@ export function useCoopSession(options: UseCoopSessionOptions): UseCoopSessionRe
 
   const handleShareProgressLink = useCallback(async (): Promise<string | null> => {
     if (!canShareActiveLink) return null;
-    const url = await buildActiveShareUrl(null);
-    if (!url) return null;
-    await NativeBridge.shareTextLink(`${activeTitle} — Capy Progress`, url);
-    NativeBridge.haptic('tick', hapticsEnabled);
-    markTutorialActionTried('saves_export');
-    return url;
+    try {
+      const url = await buildActiveShareUrl(null);
+      if (!url) return null;
+      await NativeBridge.shareTextLink(`${activeTitle} — Capy Progress`, url);
+      NativeBridge.haptic('tick', hapticsEnabled);
+      markTutorialActionTried('saves_export');
+      return url;
+    } catch (err) {
+      reportSwallowed('useCoopSession.handleShareProgressLink', err);
+      return null;
+    }
   }, [
     canShareActiveLink,
     buildActiveShareUrl,
@@ -1284,11 +1319,16 @@ export function useCoopSession(options: UseCoopSessionOptions): UseCoopSessionRe
 
   const handleCopyCoopInviteLink = useCallback(async (): Promise<string | null> => {
     if (!coopRoomCode) return null;
-    const url = await buildActiveShareUrl(coopRoomCode);
-    if (!url) return null;
-    await NativeBridge.shareTextLink(`Join my Capy Co-op Room (${coopRoomCode})`, url);
-    NativeBridge.haptic('tick', hapticsEnabled);
-    return url;
+    try {
+      const url = await buildActiveShareUrl(coopRoomCode);
+      if (!url) return null;
+      await NativeBridge.shareTextLink(`Join my Capy Co-op Room (${coopRoomCode})`, url);
+      NativeBridge.haptic('tick', hapticsEnabled);
+      return url;
+    } catch (err) {
+      reportSwallowed('useCoopSession.handleCopyCoopInviteLink', err);
+      return null;
+    }
   }, [coopRoomCode, buildActiveShareUrl, hapticsEnabled]);
 
   return {

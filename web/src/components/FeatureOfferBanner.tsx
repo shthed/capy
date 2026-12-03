@@ -1,6 +1,7 @@
 import React, { useEffect } from 'react';
 import { BookOpen, Lightbulb, X } from 'lucide-react';
 import { FeatureOfferDef } from '../services/FeatureOffersService';
+import { NativeBridge } from '../services/NativeBridge';
 
 interface FeatureOfferBannerProps {
   offer: FeatureOfferDef | null;
@@ -17,13 +18,17 @@ export const FeatureOfferBanner: React.FC<FeatureOfferBannerProps> = ({
 }) => {
   useEffect(() => {
     if (!offer || isSuppressed) return;
+    const popBack = NativeBridge.pushBackHandler(onDismiss);
     const handleKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
         onDismiss();
       }
     };
     window.addEventListener('keydown', handleKeyDown);
-    return () => window.removeEventListener('keydown', handleKeyDown);
+    return () => {
+      popBack();
+      window.removeEventListener('keydown', handleKeyDown);
+    };
   }, [offer, isSuppressed, onDismiss]);
 
   if (!offer || isSuppressed) return null;
