@@ -1,5 +1,6 @@
 import { useEffect, useRef } from 'react';
 import { PuzzleData, SavedSnapshot } from '../types';
+import { isAllowedSampleAssetPath } from '../services/CapyCodec';
 import {
   configureGameAnalytics,
   startGameAnalyticsSession,
@@ -50,11 +51,12 @@ export function useGameAnalytics({
   useEffect(() => {
     if (!activeSnapshotId || !puzzle || totalCount <= 0) return;
     const prev = puzzleStateRef.current;
-    const isBuiltInSample = Boolean(activeSave?.sampleAssetPath);
+    const samplePath = activeSave?.sampleAssetPath;
+    const isBuiltInSample = typeof samplePath === 'string' && isAllowedSampleAssetPath(samplePath);
     const isDaily = activeSnapshotId.toLowerCase().startsWith('daily');
     const source = isDaily ? 'daily' : isBuiltInSample ? 'gallery' : 'custom_photo';
     const puzzleSlug = isBuiltInSample
-      ? (activeSave?.sampleAssetPath || '').split('/').pop()?.replace(/\.[^.]+$/, '') || 'gallery'
+      ? samplePath.split('/').pop()?.replace(/\.[^.]+$/, '') || 'gallery'
       : 'custom';
 
     if (prev.snapshotId !== activeSnapshotId) {

@@ -273,6 +273,16 @@ export async function runHardeningCspSecurityTests(vite) {
       true,
       'buildMetaCspPolicy script-src must include https://js.puter.com/v2/'
     );
+    assert.equal(
+      builtScriptSrc.includes('https://static.cloudflareinsights.com/beacon.min.js'),
+      true,
+      'buildMetaCspPolicy script-src must narrow Cloudflare RUM allowance to https://static.cloudflareinsights.com/beacon.min.js'
+    );
+    assert.equal(
+      builtScriptSrc.includes('https://static.cloudflareinsights.com'),
+      false,
+      'buildMetaCspPolicy script-src must NOT allow the broad https://static.cloudflareinsights.com origin'
+    );
     for (const required of [
       'https://generativelanguage.googleapis.com',
       'https://openrouter.ai',

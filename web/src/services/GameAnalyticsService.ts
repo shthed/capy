@@ -278,6 +278,8 @@ function bindLifecycleOnce(): void {
     if (document.visibilityState === 'hidden') {
       emitSessionEndIfActive();
       void flushGameAnalytics(true);
+    } else if (document.visibilityState === 'visible' && sessionStartSent && analyticsEnabled) {
+      sessionStartedAtMs = Date.now();
     }
   };
   const onPageHide = () => {
@@ -296,7 +298,7 @@ function bindLifecycleOnce(): void {
 function emitSessionEndIfActive(): void {
   if (!sessionStartSent || sessionStartedAtMs <= 0) return;
   const elapsedSec = Math.max(1, Math.round((Date.now() - sessionStartedAtMs) / 1000));
-  sessionStartedAtMs = Date.now();
+  sessionStartedAtMs = 0;
   trackGameEvent('session_end', {
     durationSec: Math.min(86400, elapsedSec),
   });
