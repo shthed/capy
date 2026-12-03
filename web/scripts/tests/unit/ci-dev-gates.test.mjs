@@ -1193,6 +1193,120 @@ export async function runCiDevWorkflowTests({ projectRoot, logUnitStart, logUnit
     });
     assert.equal(deployMainSyncDivergedRes.outputs.is_main_sync, 'false');
 
+    // workflow_dispatch on sync/beta-from-main pins checkout_ref and head_sha to 40-char hex PR head SHA both on exact FF/clean sync and when beta is ahead
+    const validHexMainSha = '0005674aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa';
+    const validHexBetaSha = 'f83f594bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb';
+    const validHexSyncSha = '5781e9d8ffdb18d9405a0d027533c236ea5e227b';
+    const deployHexCommitsFixture = {
+      [validHexSyncSha]: {
+        sha: validHexSyncSha,
+        commit: { tree: { sha: 'tree-main-exact' } },
+      },
+      'heads/main': {
+        sha: validHexMainSha,
+        commit: { tree: { sha: 'tree-main-exact' } },
+      },
+      'heads/beta': {
+        sha: validHexBetaSha,
+        commit: { tree: { sha: 'tree-beta-old' } },
+      },
+    };
+    const deployHexCompareFixture = {
+      [`${validHexSyncSha}...${validHexMainSha}`]: { ahead_by: 0, total_commits: 0 },
+      [`${validHexMainSha}...${validHexSyncSha}`]: {
+        ahead_by: 1,
+        total_commits: 1,
+        files: [],
+        commits: [
+          {
+            sha: validHexSyncSha,
+            parents: [{ sha: validHexBetaSha }, { sha: validHexMainSha }],
+          },
+        ],
+      },
+      [`${validHexSyncSha}...${validHexBetaSha}`]: { ahead_by: 0, total_commits: 0 },
+      [`${validHexMainSha}...${validHexBetaSha}`]: { ahead_by: 0, total_commits: 0 },
+    };
+    const deployDispatchMainSyncCleanRes = await runDeployTargetCase({
+      eventName: 'workflow_dispatch',
+      ref: 'refs/heads/sync/beta-from-main',
+      sha: '1111111111111111111111111111111111111111',
+      payload: {
+        inputs: { target_branch: 'sync/beta-from-main' },
+      },
+      pullsList: [{ number: 737 }],
+      prDetails: {
+        number: 737,
+        draft: false,
+        mergeable: true,
+        base: { ref: 'beta' },
+        head: {
+          ref: 'sync/beta-from-main',
+          sha: validHexSyncSha,
+          repo: { full_name: 'shthed/capy' },
+        },
+      },
+      commitsByRef: deployHexCommitsFixture,
+      compareMap: deployHexCompareFixture,
+    });
+    assert.equal(deployDispatchMainSyncCleanRes.outputs.pr, '737');
+    assert.equal(deployDispatchMainSyncCleanRes.outputs.is_main_sync, 'true');
+    assert.equal(deployDispatchMainSyncCleanRes.outputs.checkout_ref, validHexSyncSha);
+    assert.equal(deployDispatchMainSyncCleanRes.outputs.head_sha, validHexSyncSha);
+
+    const deployDispatchMainSyncBetaAheadRes = await runDeployTargetCase({
+      eventName: 'workflow_dispatch',
+      ref: 'refs/heads/sync/beta-from-main',
+      sha: '1111111111111111111111111111111111111111',
+      payload: {
+        inputs: { target_branch: 'sync/beta-from-main' },
+      },
+      pullsList: [{ number: 737 }],
+      prDetails: {
+        number: 737,
+        draft: false,
+        mergeable: true,
+        base: { ref: 'beta' },
+        head: {
+          ref: 'sync/beta-from-main',
+          sha: validHexSyncSha,
+          repo: { full_name: 'shthed/capy' },
+        },
+      },
+      commitsByRef: deployHexCommitsFixture,
+      compareMap: {
+        [`${validHexSyncSha}...${validHexMainSha}`]: { ahead_by: 0, total_commits: 0 },
+        [`${validHexSyncSha}...${validHexBetaSha}`]: { ahead_by: 0, total_commits: 0 },
+        [`${validHexMainSha}...${validHexBetaSha}`]: { ahead_by: 1 },
+      },
+    });
+    assert.equal(deployDispatchMainSyncBetaAheadRes.outputs.is_main_sync, 'false');
+    assert.equal(deployDispatchMainSyncBetaAheadRes.outputs.checkout_ref, validHexSyncSha);
+    assert.equal(deployDispatchMainSyncBetaAheadRes.outputs.head_sha, validHexSyncSha);
+
+    const deployDispatchInvalidHeadShaRes = await runDeployTargetCase({
+      eventName: 'workflow_dispatch',
+      ref: 'refs/heads/sync/beta-from-main',
+      sha: '1111111111111111111111111111111111111111',
+      payload: {
+        inputs: { target_branch: 'sync/beta-from-main' },
+      },
+      pullsList: [{ number: 737 }],
+      prDetails: {
+        number: 737,
+        draft: false,
+        mergeable: true,
+        base: { ref: 'beta' },
+        head: {
+          ref: 'sync/beta-from-main',
+          sha: syncMergeSha,
+          repo: { full_name: 'shthed/capy' },
+        },
+      },
+    });
+    assert.equal(deployDispatchInvalidHeadShaRes.outputs.head_sha, '');
+    assert.equal(deployDispatchRes.outputs.head_sha, '');
+
     // Non-web-only PR (e.g. .github/workflows or app/ only) must output has_web_changes='false', has_e2e_changes='false', e2e_mode='skip'
     const deployNonWebPrRes = await runDeployTargetCase({
       eventName: 'pull_request',
@@ -1686,8 +1800,9 @@ export async function runCiDevWorkflowTests({ projectRoot, logUnitStart, logUnit
         /(?<![\w'"])(?:github|needs)(?:\.[a-zA-Z0-9_]+)+/g,
         (match) => match.replaceAll('.', '?.')
       );
-      const fn = new Function('github', 'needs', 'always', `return Boolean(${jsExpr});`);
-      return (githubCtx, needsCtx) => fn(githubCtx, needsCtx, () => true);
+      const fn = new Function('github', 'needs', 'always', 'success', `return Boolean(${jsExpr});`);
+      return (githubCtx, needsCtx, successFn = () => true) =>
+        fn(githubCtx, needsCtx, () => true, successFn);
     };
     const evalE2eGateIf = compileDeployIf(e2eGateIfExpr);
     const evalDeployPagesIf = compileDeployIf(deployPagesIfExpr);
@@ -1740,6 +1855,135 @@ export async function runCiDevWorkflowTests({ projectRoot, logUnitStart, logUnit
         env: { ...process.env, BASH_ENV: '', PS1: '' },
       }
     );
+
+    assert.equal(
+      parsedDeployWorkflow?.jobs?.prepare?.outputs?.head_sha,
+      '${{ steps.target.outputs.head_sha }}'
+    );
+    assert.equal(parsedDeployWorkflow?.jobs?.build?.permissions?.contents, 'read');
+    assert.equal(parsedDeployWorkflow?.jobs?.build?.permissions?.statuses, 'write');
+    const publishBuildStatusStep = (parsedDeployWorkflow?.jobs?.build?.steps || []).find((s) =>
+      String(s?.name || '').includes('Publish Build & Test commit status')
+    );
+    assert.ok(publishBuildStatusStep, 'Expected Publish Build & Test commit status step in build job');
+    assert.equal(
+      publishBuildStatusStep.uses,
+      'actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3'
+    );
+    assert.equal(publishBuildStatusStep?.env?.HEAD_SHA, '${{ needs.prepare.outputs.head_sha }}');
+    assert.equal(typeof publishBuildStatusStep.if, 'string');
+    const evalPublishBuildStatusIf = compileDeployIf(publishBuildStatusStep.if);
+    const makeSyncStatusNeeds = ({
+      branch = 'sync/beta-from-main',
+      pr = '737',
+      head_sha = validHexSyncSha,
+      checkout_ref = validHexSyncSha,
+    } = {}) => ({
+      prepare: { result: 'success', outputs: { branch, pr, head_sha, checkout_ref } },
+    });
+    assert.equal(
+      evalPublishBuildStatusIf({ event_name: 'workflow_dispatch' }, makeSyncStatusNeeds()),
+      true
+    );
+    assert.equal(
+      evalPublishBuildStatusIf({ event_name: 'pull_request' }, makeSyncStatusNeeds()),
+      false
+    );
+    assert.equal(
+      evalPublishBuildStatusIf(
+        { event_name: 'workflow_dispatch' },
+        makeSyncStatusNeeds({ branch: 'beta' })
+      ),
+      false
+    );
+    assert.equal(
+      evalPublishBuildStatusIf(
+        { event_name: 'workflow_dispatch' },
+        makeSyncStatusNeeds({ pr: '' })
+      ),
+      false
+    );
+    assert.equal(
+      evalPublishBuildStatusIf(
+        { event_name: 'workflow_dispatch' },
+        makeSyncStatusNeeds({ head_sha: '' })
+      ),
+      false
+    );
+    assert.equal(
+      evalPublishBuildStatusIf(
+        { event_name: 'workflow_dispatch' },
+        makeSyncStatusNeeds({ checkout_ref: 'other11111111111111111111111111111111111' })
+      ),
+      false
+    );
+    assert.equal(
+      evalPublishBuildStatusIf({ event_name: 'workflow_dispatch' }, makeSyncStatusNeeds(), () => false),
+      false
+    );
+
+    const publishBuildStatusScript = publishBuildStatusStep?.with?.script;
+    assert.equal(typeof publishBuildStatusScript, 'string');
+    const runPublishBuildStatusScript = new AsyncFunction(
+      'context',
+      'github',
+      'core',
+      publishBuildStatusScript
+    );
+    const prevBuildStatusShaEnv = process.env.HEAD_SHA;
+    try {
+      const postedStatuses = [];
+      const failedMsgs = [];
+      process.env.HEAD_SHA = validHexSyncSha;
+      await runPublishBuildStatusScript(
+        { serverUrl: 'https://github.com', repo: { owner: 'shthed', repo: 'capy' }, runId: 901 },
+        {
+          rest: {
+            repos: {
+              createCommitStatus: async (payload) => {
+                postedStatuses.push(payload);
+                return { data: payload };
+              },
+            },
+          },
+        },
+        { setFailed: (msg) => failedMsgs.push(msg) }
+      );
+      assert.equal(failedMsgs.length, 0);
+      assert.equal(postedStatuses.length, 1);
+      assert.deepEqual(postedStatuses[0], {
+        owner: 'shthed',
+        repo: 'capy',
+        sha: validHexSyncSha,
+        context: 'Build & Test',
+        state: 'success',
+        description: 'Build & Test passed for sync/beta-from-main PR',
+        target_url: 'https://github.com/shthed/capy/actions/runs/901',
+      });
+
+      const invalidFailedMsgs = [];
+      const invalidPostedStatuses = [];
+      process.env.HEAD_SHA = 'bad-sha';
+      await runPublishBuildStatusScript(
+        { serverUrl: 'https://github.com', repo: { owner: 'shthed', repo: 'capy' }, runId: 902 },
+        {
+          rest: {
+            repos: {
+              createCommitStatus: async (payload) => {
+                invalidPostedStatuses.push(payload);
+                return { data: payload };
+              },
+            },
+          },
+        },
+        { setFailed: (msg) => invalidFailedMsgs.push(msg) }
+      );
+      assert.equal(invalidFailedMsgs.length, 1);
+      assert.equal(invalidPostedStatuses.length, 0);
+    } finally {
+      if (prevBuildStatusShaEnv === undefined) delete process.env.HEAD_SHA;
+      else process.env.HEAD_SHA = prevBuildStatusShaEnv;
+    }
 
     // Verify modular parallel E2E suite registry, smoke selection & lossless sharding
     const e2eRunnerMod = await import('../e2e/runner.mjs');
@@ -1809,6 +2053,11 @@ export async function runCiDevWorkflowTests({ projectRoot, logUnitStart, logUnit
     assert.equal(syncBetaYaml.includes('enablePullRequestAutoMerge'), true);
     assert.equal(syncBetaYaml.includes('actions: write'), true);
     assert.equal(syncBetaYaml.includes('name: Sync beta with main'), true);
+    assert.equal(
+      /workflow_id:\s*'pr-review-gate\.yml'[\s\S]*?ref:\s*headBranch\b/.test(syncBetaYaml),
+      true,
+      'sync-beta-from-main.yml must dispatch pr-review-gate.yml on ref: headBranch'
+    );
 
     const prReviewGateYaml = fs.readFileSync(
       path.resolve(projectRoot, '../.github/workflows/pr-review-gate.yml'),
@@ -1961,6 +2210,120 @@ export async function runCiDevWorkflowTests({ projectRoot, logUnitStart, logUnit
       ),
       false,
       'Dependabot PR body edit must remain excluded from review-gate'
+    );
+    assert.equal(
+      evalReviewGateIf(
+        {
+          repository: 'shthed/capy',
+          event_name: 'workflow_dispatch',
+          actor: 'github-actions[bot]',
+          event: {},
+        },
+        ghContains,
+        ghFromJson
+      ),
+      true,
+      'workflow_dispatch must trigger review-gate even when actor is github-actions[bot]'
+    );
+    assert.equal(
+      evalReviewGateIf(
+        {
+          repository: 'shthed/capy',
+          event_name: 'workflow_run',
+          actor: 'github-actions[bot]',
+          event: {
+            workflow_run: {
+              conclusion: 'success',
+              event: 'pull_request',
+              head_branch: 'feature/x',
+            },
+          },
+        },
+        ghContains,
+        ghFromJson
+      ),
+      true,
+      'Successful pull_request workflow_run must trigger review-gate'
+    );
+    assert.equal(
+      evalReviewGateIf(
+        {
+          repository: 'shthed/capy',
+          event_name: 'workflow_run',
+          actor: 'github-actions[bot]',
+          event: {
+            workflow_run: {
+              conclusion: 'success',
+              event: 'workflow_dispatch',
+              head_branch: 'sync/beta-from-main',
+            },
+          },
+        },
+        ghContains,
+        ghFromJson
+      ),
+      true,
+      'Successful workflow_dispatch workflow_run on sync/beta-from-main must trigger review-gate'
+    );
+    assert.equal(
+      evalReviewGateIf(
+        {
+          repository: 'shthed/capy',
+          event_name: 'workflow_run',
+          actor: 'github-actions[bot]',
+          event: {
+            workflow_run: {
+              conclusion: 'success',
+              event: 'workflow_dispatch',
+              head_branch: 'feature/non-sync',
+            },
+          },
+        },
+        ghContains,
+        ghFromJson
+      ),
+      false,
+      'workflow_dispatch workflow_run on non-sync branches must stay excluded from review-gate'
+    );
+    assert.equal(
+      evalReviewGateIf(
+        {
+          repository: 'shthed/capy',
+          event_name: 'workflow_run',
+          actor: 'github-actions[bot]',
+          event: {
+            workflow_run: {
+              conclusion: 'failure',
+              event: 'workflow_dispatch',
+              head_branch: 'sync/beta-from-main',
+            },
+          },
+        },
+        ghContains,
+        ghFromJson
+      ),
+      false,
+      'Failed workflow_dispatch workflow_run on sync/beta-from-main must not pass review-gate if'
+    );
+    assert.equal(
+      evalReviewGateIf(
+        {
+          repository: 'shthed/capy',
+          event_name: 'workflow_run',
+          actor: 'github-actions[bot]',
+          event: {
+            workflow_run: {
+              conclusion: 'failure',
+              event: 'pull_request',
+              head_branch: 'sync/beta-from-main',
+            },
+          },
+        },
+        ghContains,
+        ghFromJson
+      ),
+      false,
+      'Failed pull_request workflow_run must not pass review-gate if'
     );
 
     const parsedPublishCapyboop = parseYaml(
