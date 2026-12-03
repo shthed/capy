@@ -83,7 +83,7 @@ All contributors modifying Web (`web/`) or Android (`app/`) code must preserve t
 ### A. Web & Puzzle Engine Conventions (`web/`)
 
 1. **Coordinates & Viewport Invariance ([`PuzzleCanvas.tsx`](./web/src/components/PuzzleCanvas.tsx))**:
-   - Maintain explicit distinctions between Screen (DOM pointer), Container (CSS client bounds), Artwork (canvas pixel grid), and Segmentation (`regions[id]`) coordinates using `screenToCanvas` and `clampCanvasOffset`.
+   - Maintain explicit distinctions between Screen (DOM pointer), Container (CSS client bounds), Artwork (canvas pixel grid), and Segmentation (`regions[id]`) coordinates using `screenToCanvasCoords` and `clampCanvasOffset`.
    - Preserve focal-point invariance under multi-touch pinch-to-zoom and Google Maps-style one-finger double-tap-and-drag zoom.
    - **Never** move, reset, or zoom the viewport automatically on puzzle completion or replay start/end (`startReplay`, `finishAutoResume`, `handleLoadSnapshot` on the already-active save). Move the camera only on explicit user gestures/buttons, switching to a different saved puzzle, opt-in Follow Painting, or smooth cancellable auto-camera focus immediately after an explicit user-confirmed Infinite Zoom In commit (`focusBoundsRequest` / `computeFocusViewportForBounds`, snapping instantaneously under `reducedMotion`, cancelling on any user gesture, and symmetrically restoring `previousViewport` on 1-tap Undo).
 2. **Zero-Allocation Hot Paths**:
@@ -153,8 +153,9 @@ npm run lint              # Strict TypeScript + oxlint guardrails (tsc + oxlint)
 npm run build             # Production bundle (tsc && vite build -> web/dist/) -- MANDATORY for code PRs
 npm run test:unit         # Fast (~15s) Vite SSR engine, codec, version/changelog & workflow unit checks
 npm run test:e2e:smoke    # Fast (~15-20s) critical-path Playwright smoke E2E (boot + gameplay; default dev/beta CI tier)
-npm run test:e2e          # Parallel Playwright E2E (--suite=<affected> for dev; full 10-suite for main/E2E edits)
+npm run test:e2e          # Parallel Playwright E2E (--suite=<affected> for dev; full 11-suite for main/E2E edits)
 npm test                  # Unified engine, codec, version/changelog & parallel Playwright E2E suite
+npm run analytics:report  # Query aggregated Cloudflare Workers Analytics Engine stats
 npm run changelog:compile # Batch .changelog/*.md fragments into CHANGELOG.md & sync package*.json (--promote for Production)
 npm run gallery:capture   # Refresh docs/gallery/*.png + puzzle_completion.webp (self-hosts Vite preview from dist/)
 npm run playstore:capture # Refresh docs/play-store/screenshots/foldable_*.png (1:1, 4:3, 10:16) from dist/
@@ -205,7 +206,7 @@ Capy runs five core GitHub Actions workflows in [`.github/workflows/`](./.github
   - Both deploy jobs share `concurrency: { group: deploy-pages, cancel-in-progress: false }`, upload Pages artifacts with `include-hidden-files: true` (preserving `.well-known/assetlinks.json`), and squash `gh-pages` into a single **orphan commit** on every push so binary `.apk` artifacts never bloat Git history.
 
 ### 2. Automated GitHub Release & Play Store Bundle Publisher ([`release.yml`](./.github/workflows/release.yml))
-- Triggered automatically on `push: tags: ['v*.*.*']` (supporting both stable `v3.1.3` tags cut on `main` after each `beta -> main` Production promotion and `--prerelease` `v3.1.3-beta.1` tags on `beta`) or manually via `workflow_dispatch`.
+- Triggered automatically on `push: tags: ['v*.*.*']` (supporting both stable `v3.3.1` tags cut on `main` after each `beta -> main` Production promotion and `--prerelease` `v3.3.1-beta.1` tags on `beta`) or manually via `workflow_dispatch`.
 - Injects `vars.VITE_GOOGLE_CLIENT_ID`, `vars.CAPY_PLAY_GAMES_APP_ID`, and `vars.CAPY_ANDROID_SHA256_CERT_FINGERPRINTS`, runs `npm run test:sanity && npm run lint && npm run build`, runs `./gradlew app:testDebugUnitTest app:lintVitalRelease app:assembleRelease app:bundleRelease`, packages `capy-<tag>.apk` (plus unversioned `capy.apk` on stable non-prerelease tags), Play Store `capy-<tag>.aab`, and `capy-web-<tag>.tgz`, extracts matching release notes from [`CHANGELOG.md`](./CHANGELOG.md) via [`.github/scripts/compile-changelog.mjs`](./.github/scripts/compile-changelog.mjs), and publishes the GitHub Release. Repositories without Android signing secrets (`CAPY_KEYSTORE_*`) skip cleanly on tag push.
 
 ### 3. Closed PR Preview & Branch Cleanup ([`cleanup-closed-pr.yml`](./.github/workflows/cleanup-closed-pr.yml))
@@ -239,7 +240,7 @@ Capy runs five core GitHub Actions workflows in [`.github/workflows/`](./.github
 3. **Bump Semantics & Changelog Contract**:
    - **`MAJOR` (`X.0.0`)**: Breaking storage/codec epochs or major platform launches (`0.x` covers Legacy Web1 `#1`--`#430`; `1.0.0` begins at Unified Monorepo launch [#431](../../pull/431)).
    - **`MINOR` (`3.Y.0`)**: Backward-compatible gameplay features, replay modes, UI controls, cloud/multiplayer drivers, or new `UserSettings` keys.
-   - **`PATCH` (`3.1.Z`)**: Backward-compatible bug fixes, gesture refinements, performance optimizations, test/doc updates, or dependency bumps.
+   - **`PATCH` (`3.Y.Z`)**: Backward-compatible bug fixes, gesture refinements, performance optimizations, test/doc updates, or dependency bumps.
    - **Formatting & Release Batching**: Feature/bugfix PRs targeting `beta` drop a single-line [`.changelog/`](./.changelog/README.md) fragment (`<= 320` chars, no trailing period) and compile via `npm run changelog:compile` (or `--promote` for `beta -> main`). Full `CHANGELOG.md` channel-marker and bullet rules live in [`PROJECT.md` Section 5](./PROJECT.md#5-release-promotion-and-changelog-governance) and are enforced by `npm run test:sanity`.
 
 ### B. Updating Dependencies (`web/` & `app/`)

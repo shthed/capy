@@ -70,7 +70,7 @@ flowchart TB
 
 ### Entry, Build & Public Assets
 - **[`web/index.html`](./web/index.html)**: Host HTML with synchronous pre-React `www.capypaint.com -> https://capypaint.com` redirect, metadata, and safe-area viewport tags.
-- **[`web/package.json`](./web/package.json)** & **[`web/tsconfig.json`](./web/tsconfig.json)**: Single source of truth for `"version"`, dependencies (`react ^19.0.0`, `vite ^8.3.8`, `typescript ^7.0.2`, `tailwindcss ^4.3.5`, `oxlint 1.94.0`), strict TS settings, and CLI scripts.
+- **[`web/package.json`](./web/package.json)** & **[`web/tsconfig.json`](./web/tsconfig.json)**: Single source of truth for `"version"`, dependencies (`react ^19.0.0`, `vite ^8.4.0`, `typescript ^7.0.2`, `tailwindcss ^4.3.5`, `oxlint 1.95.0`), strict TS settings, and CLI scripts.
 - **[`web/vite.config.ts`](./web/vite.config.ts)**: Enforces `base: './'`, lazy modal splitting, build-only SHA-256 `<meta http-equiv="Content-Security-Policy">` injection (including Web-only Puter.js plus Direct Gemini, OpenRouter, OpenAI, and xAI API `connect-src` allowlists), `dist/sw.js` version + `SW_ASSETS_DIGEST` stamping, and `CAPY_ANDROID_SHA256_CERT_FINGERPRINTS` injection into `dist/.well-known/assetlinks.json`.
 - **[`web/public/sw.js`](./web/public/sw.js)** & **[`web/public/manifest.webmanifest`](./web/public/manifest.webmanifest)**: Scope-isolated offline Service Worker and standalone PWA manifest (detailed in [Section 10](#10-progressive-web-app-pwa--offline-caching)).
 - **[`web/public/_headers`](./web/public/_headers)** & **[`web/public/_redirects`](./web/public/_redirects)**: Cloudflare Static Assets security headers (SHA-256 CSP including Web-only Puter.js plus `generativelanguage.googleapis.com`, `openrouter.ai`, `api.openai.com`, and `api.x.ai` allowlists, HSTS, COOP, `X-Frame-Options`, `Permissions-Policy`, immutable `/assets/*` caching with unhashed overrides) and `/capy.apk` `302` redirect.
@@ -93,6 +93,7 @@ flowchart TB
 - **[`useCoopSession.ts`](./web/src/hooks/useCoopSession.ts)**: Co-op room hosting/joining, `#s=` share links, and `CoopRippleBuffer` peer event emission.
 - **[`useCloudSyncController.ts`](./web/src/hooks/useCloudSyncController.ts)**: Coalesced cloud library sync orchestration atop [`cloudSyncCoordinator.ts`](./web/src/services/cloudSyncCoordinator.ts) and [`ProviderContext.tsx`](./web/src/context/ProviderContext.tsx).
 - **[`useTutorialAndOffers.ts`](./web/src/hooks/useTutorialAndOffers.ts)**: 12-step tutorial progression, FIFO 9-offer banner queue, backup persistence, and `TargetSpotlightOverlay` state derivation.
+- **[`useGameAnalytics.ts`](./web/src/hooks/useGameAnalytics.ts)**: Lifecycle gameplay measurement (`puzzle_start`, `puzzle_complete`, `coop_room_join`, Settings opt-out consent sync) gated against active worker loads.
 - **[`useViewportAndShortcuts.ts`](./web/src/hooks/useViewportAndShortcuts.ts)**: Visible region/color/nested-layer culling sets (`visibleNestedColorIds`), smooth `focusViewportOnBounds` auto-camera focus after Zoom In, fullscreen state (with Android WebView/SSR guards), `350ms` debounced viewport persistence with unload flush, and desktop keyboard shortcuts (`Ctrl/Cmd+Z/Y`, `1`--`9` aligned with `partitionDockPaletteByPriority`, `H`/`F`/`P` via `resolveGameplayShortcutAction`, `+/-`, `0`, Arrow/WASD).
 - **[`usePaintController.ts`](./web/src/hooks/usePaintController.ts)**: Single/batch region painting (using [`paintStrokeHelper.ts`](./web/src/services/paintStrokeHelper.ts)), custom palette CRUD/presets, smart on-screen hint selection, and active session stats.
 - **[`useSnapshotLibrary.ts`](./web/src/hooks/useSnapshotLibrary.ts)**: Worker puzzle generation (`generationSeqRef`), snapshot transitions, safe `blob:`-only URL revocation, prebaked sample loading, 2x detail-tile extraction, monotonic `resetEpoch` reset, and export/import callbacks.
@@ -124,7 +125,7 @@ flowchart TB
 - **Gameplay, Export, Bridge & Telemetry**:
   - [`paintStrokeHelper.ts`](./web/src/services/paintStrokeHelper.ts), [`DailyPuzzleService.ts`](./web/src/services/DailyPuzzleService.ts), [`PlayerStatsService.ts`](./web/src/services/PlayerStatsService.ts), [`FeatureOffersService.ts`](./web/src/services/FeatureOffersService.ts), [`SoundService.ts`](./web/src/services/SoundService.ts).
   - [`ShareLinkService.ts`](./web/src/services/ShareLinkService.ts), [`SvgPrintExporter.ts`](./web/src/services/SvgPrintExporter.ts), [`artworkExporter.ts`](./web/src/services/artworkExporter.ts), [`FeedbackService.ts`](./web/src/services/FeedbackService.ts).
-  - [`NativeBridge.ts`](./web/src/services/NativeBridge.ts), [`PwaService.ts`](./web/src/services/PwaService.ts), [`PuzzleWorkerService.ts`](./web/src/services/PuzzleWorkerService.ts), [`telemetry.ts`](./web/src/services/telemetry.ts) (bounded 50-entry non-PII `reportSwallowed` ring buffer).
+  - [`NativeBridge.ts`](./web/src/services/NativeBridge.ts), [`PwaService.ts`](./web/src/services/PwaService.ts), [`PuzzleWorkerService.ts`](./web/src/services/PuzzleWorkerService.ts), [`GameAnalyticsService.ts`](./web/src/services/GameAnalyticsService.ts) (cookieless `/api/analytics` + Web-only GA4 Consent Mode v2 batching, suppressed on Android WebView, DNT/GPC & automated browsers), [`telemetry.ts`](./web/src/services/telemetry.ts) (bounded 50-entry non-PII `reportSwallowed` ring buffer).
   - [`web/src/utils/`](./web/src/utils/base64.ts): `base64.ts`, `debugEnvironment.ts`, `focusTrap.ts`, `snapshotPaths.ts`; [`web/src/data/presetGallery.ts`](./web/src/data/presetGallery.ts).
 - **Engine (`web/src/engine/`)**:
   - [`CoopRippleBuffer.ts`](./web/src/engine/CoopRippleBuffer.ts) (zero-GC typed-array collaborator paint ripples), [`UnifiedPuzzleLayers.ts`](./web/src/engine/UnifiedPuzzleLayers.ts), [`MaskedRegionSubdivider.ts`](./web/src/engine/MaskedRegionSubdivider.ts), plus [`puzzle.worker.ts`](./web/src/engine/puzzle.worker.ts), [`PuzzleGenerator.ts`](./web/src/engine/PuzzleGenerator.ts), [`ImageAnalyzer.ts`](./web/src/engine/ImageAnalyzer.ts), [`LineArtExtractor.ts`](./web/src/engine/LineArtExtractor.ts), [`ColorQuantizer.ts`](./web/src/engine/ColorQuantizer.ts), and [`RegionSegmenter.ts`](./web/src/engine/RegionSegmenter.ts) (detailed in [`PUZZLE.md`](./PUZZLE.md)).
@@ -496,8 +497,9 @@ npm run lint               # Strict TypeScript (web + worker) + oxlint guardrail
 npm run build              # Production Vite bundle -> web/dist/
 npm run test:unit          # Fast headless Part 1 unit/codec/security suites (zero Chromium)
 npm run test:e2e:smoke     # Fast (~15-20s) critical-path Playwright E2E smoke subset
-npm run test:e2e           # Full 10-suite parallel Playwright E2E runner (--suite=, --workers=)
+npm run test:e2e           # Full 11-suite parallel Playwright E2E runner (--suite=, --workers=)
 npm test                   # Unified Part 1 unit + Part 2 parallel Browser E2E suite
+npm run analytics:report   # Query aggregated Cloudflare Workers Analytics Engine stats
 npm run changelog:compile  # Compile .changelog/*.md fragments into CHANGELOG.md
 npm run gallery:capture    # Refresh docs/gallery/* showcase screenshots & completion WebP
 npm run generate:samples   # Rebuild Max-settings sample_saves.capy & daily_saves.capy

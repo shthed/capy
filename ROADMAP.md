@@ -9,7 +9,7 @@ High-level product direction for **Capy Paint** ([`web/`](./web/), [`app/`](./ap
 ## Now (Active Focus)
 
 - **Google Play Store Launch (`com.capyboop.paint`)**: Publish the Phone & Tablet release bundle and finalize store listing assets.
-- **Unified Single-Canvas Infinite Zoom (Nano Banana 2.1 / 2)**: Zoom into any contiguous section (up to `256x`) to embed seamless high-resolution detail layers, or extend outward past canvas borders while preserving `100%` of painted progress inside one unified puzzle and `.capy` v2 save—powered free-first via Web-only Puter.js, Free Guided Gemini App Handoff (Web & Android), and optional device-local Gemini API BYOK.
+- **Unified Single-Canvas Infinite Zoom (Nano Banana 2.1 / 2, OpenRouter, ChatGPT & Grok)**: Zoom into any contiguous section (up to `256x`) to embed seamless high-resolution detail layers, or extend outward past canvas borders while preserving `100%` of painted progress inside one unified puzzle and `.capy` v2 save—powered free-first via Web-only Puter.js, Multi-App Free Guided Handoff (Gemini, ChatGPT, and Grok on Web & Android), 1-click OpenRouter OAuth PKCE, and optional device-local BYOK keys (Gemini, OpenAI, and xAI).
 - **Puzzle Generation Quality**: Improve segmentation clarity, micro-region merging, and line-art edge fidelity for custom photos and built-in packs.
 
 ## Next (Planned Enhancements)

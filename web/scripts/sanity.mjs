@@ -42,7 +42,8 @@ const DEFAULT_REQUIRE_AGENTS_MD = true;
 const DEFAULT_ENFORCE_PR_READINESS_SPEC = true;
 /* capy-dev-only:end */
 const DEFAULT_ENFORCE_CHANNEL_ORDER = true;
-const DEFAULT_ENFORCE_EPIC_NAMING = true;
+// Retired Epics are replaced by focused GitHub Issues ([#NNN](../../issues/<num>)); keep opt-in only.
+const DEFAULT_ENFORCE_EPIC_NAMING = false;
 
 function collectMarkdownFiles(dir, out = []) {
   const entries = fs.readdirSync(dir, { withFileTypes: true });
