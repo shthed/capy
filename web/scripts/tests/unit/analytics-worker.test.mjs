@@ -396,14 +396,26 @@ export async function runAnalyticsWorkerTests(vite) {
         'Returning visible and hiding again should emit a new session_end beacon'
       );
 
-      // Cookieless GA4 Consent Mode v2 lazy init, event forwarding, and opt-out flag
+      // Region-aware GA4 Consent Mode v2 lazy init, event forwarding, DebugView, and opt-out flag
       assert.equal(clientMod.DEFAULT_GA_MEASUREMENT_ID, 'G-PB9QNQCD7Q');
+      assert.equal(clientMod.GA4_APP_NAME, 'capy_paint');
+      assert.equal(clientMod.GA4_COOKIELESS_REGIONS.length, 32);
+      assert.ok(
+        clientMod.GA4_COOKIELESS_REGIONS.includes('DE') &&
+          clientMod.GA4_COOKIELESS_REGIONS.includes('GB') &&
+          clientMod.GA4_COOKIELESS_REGIONS.includes('CH')
+      );
+      assert.ok(!clientMod.GA4_COOKIELESS_REGIONS.includes('US'));
       assert.equal(clientMod.resolveGaMeasurementId(), 'G-PB9QNQCD7Q');
       assert.equal(clientMod.resolveGaMeasurementId('G-CAPYTEST01'), 'G-CAPYTEST01');
       assert.equal(clientMod.resolveGaMeasurementId('off'), null);
       assert.equal(clientMod.resolveGaMeasurementId('none'), null);
       assert.equal(clientMod.normalizeGaMeasurementId('g-abc12345'), 'G-ABC12345');
       assert.equal(clientMod.normalizeGaMeasurementId('javascript:alert(1)'), null);
+      assert.equal(clientMod.isGaDebugModeEnabled({ search: '?ga_debug=1' }), true);
+      assert.equal(clientMod.isGaDebugModeEnabled({ search: '?x=1&ga_debug=true' }), true);
+      assert.equal(clientMod.isGaDebugModeEnabled({ search: '?ga_debug=0' }), false);
+      assert.equal(clientMod.isGaDebugModeEnabled({ search: '' }), false);
       const appendedScripts = [];
       delete mockWin.dataLayer;
       delete mockWin.gtag;
@@ -422,7 +434,7 @@ export async function runAnalyticsWorkerTests(vite) {
         },
       };
       const gaRuntime = {
-        location: { hostname: 'capypaint.com' },
+        location: { hostname: 'capypaint.com', search: '?ga_debug=1' },
         navigator: mockNav,
         explicitGaMeasurementId: 'G-CAPYTEST01',
       };
@@ -439,27 +451,47 @@ export async function runAnalyticsWorkerTests(vite) {
         'https://www.googletagmanager.com/gtag/js?id=G-CAPYTEST01'
       );
       assert.equal(Array.isArray(mockWin.dataLayer), true);
-      const consentIdx = mockWin.dataLayer.findIndex((entry) => entry[0] === 'consent');
+      const consentDefaultIndices = mockWin.dataLayer
+        .map((entry, idx) => (entry[0] === 'consent' && entry[1] === 'default' ? idx : -1))
+        .filter((idx) => idx >= 0);
       const configIdx = mockWin.dataLayer.findIndex((entry) => entry[0] === 'config');
-      assert.ok(consentIdx >= 0 && configIdx > consentIdx, 'GA4 must emit Consent Mode v2 default before config');
-      const consentCall = mockWin.dataLayer[consentIdx];
+      assert.equal(consentDefaultIndices.length, 2, 'GA4 must emit regional + global Consent Mode v2 defaults');
+      assert.ok(
+        consentDefaultIndices[1] < configIdx,
+        'GA4 must emit Consent Mode v2 defaults before config'
+      );
+      const regionConsentCall = mockWin.dataLayer[consentDefaultIndices[0]];
+      const globalConsentCall = mockWin.dataLayer[consentDefaultIndices[1]];
       assert.equal(
-        Object.prototype.toString.call(consentCall),
+        Object.prototype.toString.call(regionConsentCall),
         '[object Arguments]',
         'gtagProxy must push native Arguments objects for gtag.js compatibility'
       );
-      assert.deepEqual(consentCall[2], {
+      assert.deepEqual(regionConsentCall[2], {
         ad_storage: 'denied',
         ad_user_data: 'denied',
         ad_personalization: 'denied',
         analytics_storage: 'denied',
+        region: [...clientMod.GA4_COOKIELESS_REGIONS],
       });
-      assert.equal(mockWin.dataLayer[configIdx][2].anonymize_ip, true);
+      assert.deepEqual(globalConsentCall[2], {
+        ad_storage: 'denied',
+        ad_user_data: 'denied',
+        ad_personalization: 'denied',
+        analytics_storage: 'granted',
+      });
+      assert.equal(mockWin.dataLayer[configIdx][2].allow_google_signals, false);
+      assert.equal(mockWin.dataLayer[configIdx][2].allow_ad_personalization_signals, false);
+      assert.equal(mockWin.dataLayer[configIdx][2].send_page_view, true);
+      assert.equal(mockWin.dataLayer[configIdx][2].app_name, 'capy_paint');
+      assert.equal(mockWin.dataLayer[configIdx][2].debug_mode, true);
       const eventCall = mockWin.dataLayer.find(
         (entry) => entry[0] === 'event' && entry[1] === 'menu_action'
       );
       assert.ok(eventCall, 'GA4 must forward menu_action events');
       assert.equal(eventCall[2].context_primary, 'settings_open');
+      assert.equal(eventCall[2].app_name, 'capy_paint');
+      assert.equal(eventCall[2].debug_mode, true);
 
       // Suppressed on localhost, DNT, GPC, and webdriver
       assert.equal(
@@ -491,10 +523,20 @@ export async function runAnalyticsWorkerTests(vite) {
       assert.equal(paintEv?.count, 12, 'paint_activity deltas must aggregate into a single count');
       assert.equal(paintEv?.valuePrimary, 12);
 
-      // Disabling analytics sets ga-disable-<id> = true and clears pending counters immediately
+      // Disabling analytics sets ga-disable-<id> = true, emits consent update (denied), and clears pending counters immediately
       clientMod.accumulateGameCounter('paint_activity', 'gallery', 'capybara', 3, { valuePrimary: 15 }, gaRuntime);
       clientMod.configureGameAnalytics({ enabled: false });
       assert.equal(mockWin['ga-disable-G-CAPYTEST01'], true);
+      const consentUpdateCall = mockWin.dataLayer.find(
+        (entry) => entry[0] === 'consent' && entry[1] === 'update'
+      );
+      assert.ok(consentUpdateCall, 'Opt-out must emit gtag consent update to denied');
+      assert.deepEqual(consentUpdateCall[2], {
+        ad_storage: 'denied',
+        ad_user_data: 'denied',
+        ad_personalization: 'denied',
+        analytics_storage: 'denied',
+      });
       assert.equal(clientMod.getQueuedAnalyticsEventsForTest().length, 0);
 
       // Toggling analytics OFF -> ON re-arms session_end timing cleanly
