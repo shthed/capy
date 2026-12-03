@@ -117,30 +117,36 @@ export function ensureGa4Initialized(runtime?: AnalyticsRuntimeEnv): string | nu
   setGaDisableFlag(measurementId, false);
   if (gaInitializedId === measurementId) return measurementId;
 
-  const win = window as unknown as GaWindow;
-  if (!Array.isArray(win.dataLayer)) {
-    win.dataLayer = [];
-  }
-  if (typeof win.gtag !== 'function') {
-    win.gtag = function gtagProxy(...args: unknown[]) {
-      win.dataLayer?.push(args);
-    };
-  }
+  try {
+    const win = window as unknown as GaWindow;
+    if (!Array.isArray(win.dataLayer)) {
+      win.dataLayer = [];
+    }
+    if (typeof win.gtag !== 'function') {
+      win.gtag = function gtagProxy() {
+        // gtag.js requires pushing the native Arguments object into window.dataLayer
+        // eslint-disable-next-line prefer-rest-params
+        win.dataLayer?.push(arguments);
+      };
+    }
 
-  // Google Consent Mode v2: cookieless analytics pings with ad storage & personalization denied
-  win.gtag('consent', 'default', {
-    ad_storage: 'denied',
-    ad_user_data: 'denied',
-    ad_personalization: 'denied',
-    analytics_storage: 'denied',
-  });
-  win.gtag('js', new Date());
-  win.gtag('config', measurementId, {
-    anonymize_ip: true,
-    allow_google_signals: false,
-    allow_ad_personalization_signals: false,
-    send_page_view: true,
-  });
+    // Google Consent Mode v2: cookieless analytics pings with ad storage & personalization denied
+    win.gtag('consent', 'default', {
+      ad_storage: 'denied',
+      ad_user_data: 'denied',
+      ad_personalization: 'denied',
+      analytics_storage: 'denied',
+    });
+    win.gtag('js', new Date());
+    win.gtag('config', measurementId, {
+      anonymize_ip: true,
+      allow_google_signals: false,
+      allow_ad_personalization_signals: false,
+      send_page_view: true,
+    });
+  } catch {
+    return null;
+  }
 
   gaInitializedId = measurementId;
 

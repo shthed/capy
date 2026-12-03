@@ -56,7 +56,8 @@ export function useGameAnalytics({
     startedAtMs: number;
     wasCompleted: boolean;
     lastFilledCount: number;
-  }>({ snapshotId: null, startedAtMs: 0, wasCompleted: false, lastFilledCount: 0 });
+    unloaded: boolean;
+  }>({ snapshotId: null, startedAtMs: 0, wasCompleted: false, lastFilledCount: 0, unloaded: false });
   const lastCoopRoomRef = useRef<string | null>(null);
   const prevShowSettingsRef = useRef<boolean>(false);
   const prevSettingsTabRef = useRef<number>(activeSettingsTab);
@@ -70,7 +71,10 @@ export function useGameAnalytics({
   }, [enabled]);
 
   useEffect(() => {
-    if (!activeSnapshotId || !puzzle || totalCount <= 0) return;
+    if (!activeSnapshotId || !puzzle || totalCount <= 0) {
+      puzzleStateRef.current.unloaded = true;
+      return;
+    }
     const prev = puzzleStateRef.current;
     const samplePath = activeSave?.sampleAssetPath;
     const isBuiltInSample = typeof samplePath === 'string' && isAllowedSampleAssetPath(samplePath);
@@ -86,6 +90,7 @@ export function useGameAnalytics({
         startedAtMs: Date.now(),
         wasCompleted: isCompleted,
         lastFilledCount: filledCount,
+        unloaded: false,
       };
       trackGameEvent('puzzle_start', {
         contextPrimary: source,
@@ -93,6 +98,13 @@ export function useGameAnalytics({
         valuePrimary: totalCount,
         valueSecondary: isFreeColorMode ? 1 : 0,
       });
+      return;
+    }
+
+    if (prev.unloaded) {
+      prev.unloaded = false;
+      prev.lastFilledCount = filledCount;
+      prev.wasCompleted = isCompleted;
       return;
     }
 
