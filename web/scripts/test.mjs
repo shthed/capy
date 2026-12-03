@@ -43,8 +43,6 @@ import { runTutorialSnapshotHooksTests } from './tutorial-snapshot-hooks.test.mj
 import { runFocusTrapTests } from './focus-trap.test.mjs';
 import { runAnalyticsWorkerTests } from './tests/unit/analytics-worker.test.mjs';
 
-import { E2E_SUITES, runBrowserBasicsSuite } from './tests/e2e/runner.mjs';
-
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const projectRoot = path.resolve(__dirname, '..');
 const EXPLICIT_TEST_URL = (process.env.CAPY_TEST_URL || '').trim().replace(/\/+$/, '');
@@ -200,6 +198,7 @@ async function runCodecAndEngineTests() {
       `Expected ${unitTotal} unit test groups to run, executed ${unitStep}`
     );
     console.log(`\nALL ${unitTotal} UNIT SUITES PASSED!`);
+    return true;
   } finally {
     await vite.close();
   }
@@ -208,6 +207,7 @@ async function runCodecAndEngineTests() {
 async function main() {
   const cli = parseCliArgs(process.argv.slice(2));
   if (cli.listSuites) {
+    const { E2E_SUITES } = await import('./tests/e2e/runner.mjs');
     console.log('Available E2E suites (--suite=<csv> | --smoke):');
     for (const s of E2E_SUITES) {
       const tag = s.smoke ? ' [smoke]' : '';
@@ -217,12 +217,14 @@ async function main() {
   }
 
   if (!cli.e2eOnly) {
-    await runCodecAndEngineTests();
+    const completed = await runCodecAndEngineTests();
+    assert.equal(completed, true, 'Expected all unit test groups to complete cleanly');
   }
   if (cli.unitOnly) {
     console.log('\n--unit mode complete (skipped Chromium E2E suite).');
     return;
   }
+  const { runBrowserBasicsSuite } = await import('./tests/e2e/runner.mjs');
   await runBrowserBasicsSuite({
     projectRoot,
     webPkgJson,

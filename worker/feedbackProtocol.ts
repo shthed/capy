@@ -1,4 +1,4 @@
-import { getUtf8ByteLength, isAllowedRelayOrigin } from './coopRoomProtocol';
+import { getUtf8ByteLength, isAllowedRelayOrigin, parseStrictOrigin } from './coopRoomProtocol';
 
 export const MAX_FEEDBACK_BODY_BYTES = 8192;
 export const MIN_TITLE_CHARS = 3;
@@ -136,7 +136,8 @@ function sanitizeMetaField(value: unknown): string | undefined {
 
 export async function readBodyTextWithLimit(
   request: Pick<Request, 'body'>,
-  maxBytes: number = MAX_FEEDBACK_BODY_BYTES
+  maxBytes: number = MAX_FEEDBACK_BODY_BYTES,
+  payloadLabel: string = 'Feedback'
 ): Promise<ReadBodyTextResult> {
   const limit = Number.isFinite(maxBytes)
     ? Math.max(0, Math.floor(maxBytes))
@@ -160,14 +161,14 @@ export async function readBodyTextWithLimit(
       totalBytes += value.byteLength;
       if (totalBytes > limit) {
         try {
-          await reader.cancel('Feedback payload exceeds byte limit');
+          await reader.cancel(`${payloadLabel} payload exceeds byte limit`);
         } catch {
           // Ignore cancellation errors after aborting an oversized stream
         }
         return {
           ok: false,
           status: 413,
-          error: `Feedback payload exceeds the ${limit}-byte limit.`,
+          error: `${payloadLabel} payload exceeds the ${limit}-byte limit.`,
         };
       }
 
@@ -416,27 +417,6 @@ export function buildFallbackIssueUrl(
     return suffixOnlyUrl;
   }
   return assembleUrl(effectiveTitle, '');
-}
-
-function parseStrictOrigin(originHeader: string | null | undefined): string | null {
-  if (typeof originHeader !== 'string') return null;
-  const trimmed = originHeader.trim();
-  if (!trimmed || trimmed.includes('\\')) return null;
-  try {
-    const parsed = new URL(trimmed);
-    if (
-      parsed.origin === 'null' ||
-      parsed.origin.toLowerCase() !== trimmed.toLowerCase() ||
-      parsed.pathname !== '/' ||
-      parsed.search !== '' ||
-      parsed.hash !== ''
-    ) {
-      return null;
-    }
-    return parsed.origin;
-  } catch {
-    return null;
-  }
 }
 
 export function buildFeedbackCorsHeaders(

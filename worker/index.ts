@@ -1568,7 +1568,7 @@ export default {
           }
         }
 
-        const bodyResult = await readBodyTextWithLimit(request, MAX_ANALYTICS_BODY_BYTES);
+        const bodyResult = await readBodyTextWithLimit(request, MAX_ANALYTICS_BODY_BYTES, 'Analytics');
         if (!bodyResult.ok) {
           return apiJsonResponse(
             { ok: false, error: bodyResult.error },

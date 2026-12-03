@@ -4,7 +4,7 @@ import {
   MAX_SUBDIVIDE_TARGET_REGIONS,
   type MaskedSubdivisionResult,
   type SubdivideMaskedRegionParams,
-} from '../engine/MaskedRegionSubdivider';
+} from '../engine/MaskedLayerComposer';
 
 export interface WorkerPuzzlePayload {
   width: number;

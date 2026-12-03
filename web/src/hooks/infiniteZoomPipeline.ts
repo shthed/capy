@@ -16,9 +16,9 @@ import { PuzzleWorkerService } from '../services/PuzzleWorkerService';
 import {
   embedNestedDetailLayerIntoPuzzle,
   MAX_SUBDIVIDE_TARGET_REGIONS,
-  MaskedSubdivisionResult,
+  type MaskedSubdivisionResult,
   wrapPuzzleWithOuterBorderLayer,
-} from '../engine/MaskedRegionSubdivider';
+} from '../engine/MaskedLayerComposer';
 import {
   buildOutpaintBorderMask,
   buildUnifiedRegionIndex,

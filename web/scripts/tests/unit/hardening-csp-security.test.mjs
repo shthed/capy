@@ -20,7 +20,7 @@ function extractInlineScriptHashes(htmlContent) {
     if (/\btype\s*=\s*(?:["']application\/ld\+json["']|application\/ld\+json(?:\s|$))/i.test(attrs)) {
       continue;
     }
-    const body = match[2];
+    const body = match[2].replace(/\r\n/g, '\n');
     if (!body || body.trim().length === 0) continue;
     const digest = crypto.createHash('sha256').update(body, 'utf8').digest('base64');
     hashes.push(`'sha256-${digest}'`);
@@ -189,6 +189,9 @@ export async function runHardeningCspSecurityTests(vite) {
       'https://api.puter.com',
       'https://puter.com',
       'https://*.puter.com',
+      'https://region2.google-analytics.com',
+      'https://*.google-analytics.com',
+      'https://cloudflareinsights.com',
       'wss://capypaint.com',
       'wss://*.capypaint.com',
     ]) {
@@ -363,10 +366,23 @@ export async function runHardeningCspSecurityTests(vite) {
         `Android WEBVIEW_CONTENT_SECURITY_POLICY connect-src must allow ${required}`
       );
     }
+    const androidScriptSrc = androidDirectives.get('script-src') || [];
+    for (const h of [...indexHashes, ...notFoundHashes]) {
+      assert.equal(
+        androidScriptSrc.includes(h),
+        true,
+        `Android WEBVIEW_CONTENT_SECURITY_POLICY script-src missing inline HTML hash ${h}`
+      );
+    }
     assert.equal(
       androidCsp.includes('puter.com'),
       false,
       'Android WEBVIEW_CONTENT_SECURITY_POLICY must NEVER allow js.puter.com or puter.com'
+    );
+    assert.equal(
+      androidCsp.includes('googletagmanager.com') || androidCsp.includes('google-analytics.com'),
+      false,
+      'Android WEBVIEW_CONTENT_SECURITY_POLICY must NEVER allow Google Analytics origins'
     );
 
     // Verify Worker API_SECURITY_HEADERS includes strict CSP and www redirect sets HSTS + nosniff
