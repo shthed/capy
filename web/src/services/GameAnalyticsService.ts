@@ -41,6 +41,7 @@ export interface AnalyticsLocationLike {
   hostname?: string;
   protocol?: string;
   origin?: string;
+  search?: string;
 }
 
 export interface AnalyticsRuntimeEnv {
@@ -59,6 +60,13 @@ export interface AnalyticsRuntimeEnv {
 
 export const CANONICAL_ANALYTICS_API_URL = 'https://capypaint.com/api/analytics';
 export const DEFAULT_GA_MEASUREMENT_ID = 'G-PB9QNQCD7Q';
+export const GA4_APP_NAME = 'capy_paint';
+export const GA4_COOKIELESS_REGIONS: ReadonlyArray<string> = [
+  'AT', 'BE', 'BG', 'CH', 'CY', 'CZ', 'DE', 'DK',
+  'EE', 'ES', 'FI', 'FR', 'GB', 'GR', 'HR', 'HU',
+  'IE', 'IS', 'IT', 'LI', 'LT', 'LU', 'LV', 'MT',
+  'NL', 'NO', 'PL', 'PT', 'RO', 'SE', 'SI', 'SK',
+];
 const GA4_MEASUREMENT_ID_RE = /^G-[A-Z0-9]{6,16}$/;
 const GA4_DISABLE_TOKENS = new Set(['off', 'none', 'false', 'disabled']);
 const MAX_QUEUE_SIZE = 25;
@@ -111,6 +119,24 @@ export function resolveGaMeasurementId(explicitId?: string): string | null {
   return DEFAULT_GA_MEASUREMENT_ID;
 }
 
+export function isGaDebugModeEnabled(locationLike?: AnalyticsLocationLike | null): boolean {
+  const loc =
+    locationLike !== undefined
+      ? locationLike
+      : typeof window !== 'undefined'
+        ? window.location
+        : null;
+  const search = typeof loc?.search === 'string' ? loc.search : '';
+  if (!search) return false;
+  try {
+    const params = new URLSearchParams(search.startsWith('?') ? search : `?${search}`);
+    const val = (params.get('ga_debug') || '').trim().toLowerCase();
+    return val === '1' || val === 'true';
+  } catch {
+    return false;
+  }
+}
+
 function setGaDisableFlag(measurementId: string | null, disabled: boolean): void {
   if (!measurementId || typeof window === 'undefined') return;
   try {
@@ -129,6 +155,8 @@ export function ensureGa4Initialized(runtime?: AnalyticsRuntimeEnv): string | nu
 
   setGaDisableFlag(measurementId, false);
   if (gaInitializedId === measurementId) return measurementId;
+
+  const debugMode = isGaDebugModeEnabled(runtime?.location);
 
   try {
     const win = window as unknown as GaWindow;
@@ -154,19 +182,30 @@ export function ensureGa4Initialized(runtime?: AnalyticsRuntimeEnv): string | nu
       win.gtag = proxy;
     }
 
-    // Google Consent Mode v2: cookieless analytics pings with ad storage & personalization denied
+    // Google Consent Mode v2 (region-aware):
+    // 1. EEA + UK + Switzerland stay strictly cookieless (analytics_storage: 'denied') with zero cookie banner.
     win.gtag('consent', 'default', {
       ad_storage: 'denied',
       ad_user_data: 'denied',
       ad_personalization: 'denied',
       analytics_storage: 'denied',
+      region: [...GA4_COOKIELESS_REGIONS],
+    });
+    // 2. All other regions grant first-party analytics_storage so GA4 Realtime & standard reports populate,
+    //    while ad storage, ad user data, and ad personalization remain denied globally.
+    win.gtag('consent', 'default', {
+      ad_storage: 'denied',
+      ad_user_data: 'denied',
+      ad_personalization: 'denied',
+      analytics_storage: 'granted',
     });
     win.gtag('js', new Date());
     win.gtag('config', measurementId, {
-      anonymize_ip: true,
       allow_google_signals: false,
       allow_ad_personalization_signals: false,
       send_page_view: true,
+      app_name: GA4_APP_NAME,
+      ...(debugMode ? { debug_mode: true } : {}),
     });
   } catch {
     return null;
@@ -201,8 +240,10 @@ function forwardEventToGa4(
   if (!measurementId || typeof window === 'undefined') return;
   try {
     const win = window as unknown as GaWindow;
+    const debugMode = isGaDebugModeEnabled(runtime?.location);
     win.gtag?.('event', event.name, {
       send_to: measurementId,
+      app_name: GA4_APP_NAME,
       context_primary: event.contextPrimary,
       context_secondary: event.contextSecondary,
       event_count: event.count,
@@ -212,6 +253,7 @@ function forwardEventToGa4(
       app_version: APP_VERSION,
       platform: detectAnalyticsPlatform(),
       viewport_bucket: detectViewportBucket(),
+      ...(debugMode ? { debug_mode: true } : {}),
     });
   } catch {
     // GA4 forwarding must never throw
@@ -388,6 +430,21 @@ export function configureGameAnalytics(options: { enabled: boolean }): void {
   const configuredGaId = gaInitializedId ?? resolveGaMeasurementId();
   if (!analyticsEnabled) {
     setGaDisableFlag(configuredGaId, true);
+    if (typeof window !== 'undefined') {
+      try {
+        const win = window as unknown as GaWindow;
+        if (typeof win.gtag === 'function') {
+          win.gtag('consent', 'update', {
+            ad_storage: 'denied',
+            ad_user_data: 'denied',
+            ad_personalization: 'denied',
+            analytics_storage: 'denied',
+          });
+        }
+      } catch {
+        // Ignore consent update errors on opt-out
+      }
+    }
     eventQueue.length = 0;
     pendingCounters.clear();
     stopFlushTimer();
