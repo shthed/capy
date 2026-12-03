@@ -45,6 +45,7 @@ jobs:
           if git merge-base --is-ancestor origin/main origin/beta; then
             echo "origin/main is already an ancestor of origin/beta; nothing to sync."
             echo "needs_sync=false" >> "$GITHUB_OUTPUT"
+            echo "already_synced=true" >> "$GITHUB_OUTPUT"
             {
               echo "### Beta Ancestry Sync: Up to Date"
               echo "- \`origin/main\` (\`$(git rev-parse --short origin/main)\`) is already an ancestor of \`origin/beta\` (\`$(git rev-parse --short origin/beta)\`)."
@@ -82,6 +83,17 @@ jobs:
 
           WORKFLOW_DIFFS=$(git diff --name-only origin/beta..HEAD -- .github/workflows/ || true)
           if [ -n "${WORKFLOW_DIFFS}" ]; then
+            echo "workflow_diff=true" >> "$GITHUB_OUTPUT"
+            echo "direct_pushed=false" >> "$GITHUB_OUTPUT"
+            echo "needs_sync=false" >> "$GITHUB_OUTPUT"
+            echo "merge_conflict=false" >> "$GITHUB_OUTPUT"
+            echo "main_sha=${MAIN_SHA}" >> "$GITHUB_OUTPUT"
+            echo "beta_sha=${BETA_SHA}" >> "$GITHUB_OUTPUT"
+            {
+              echo "workflow_files<<WORKFLOW_DIFFS_EOF"
+              echo "${WORKFLOW_DIFFS}"
+              echo "WORKFLOW_DIFFS_EOF"
+            } >> "$GITHUB_OUTPUT"
             {
               echo "### Beta Ancestry Sync Blocked: Workflow Diff Requires Local Sync"
               echo "- Merging \`origin/main\` (\`${MAIN_SHA}\`) into \`origin/beta\` (\`${BETA_SHA}\`) touches workflow files:"
@@ -97,7 +109,7 @@ jobs:
               echo 'git push -u origin sync/beta-from-main'
               echo '```'
             } >> "$GITHUB_STEP_SUMMARY"
-            exit 1
+            exit 0
           fi
 
           if git push origin HEAD:refs/heads/beta 2>push_err.log; then
@@ -133,13 +145,16 @@ jobs:
           echo "main_sha=${MAIN_SHA}" >> "$GITHUB_OUTPUT"
           echo "beta_sha=${BETA_SHA}" >> "$GITHUB_OUTPUT"
 
-      - name: Finalize direct sync, fallback PR, or conflict issue
-        if: steps.sync_git.outputs.direct_pushed == 'true' || steps.sync_git.outputs.needs_sync == 'true' || steps.sync_git.outputs.merge_conflict == 'true'
+      - name: Finalize direct sync, fallback PR, or blocker issue
+        if: steps.sync_git.outputs.direct_pushed == 'true' || steps.sync_git.outputs.needs_sync == 'true' || steps.sync_git.outputs.merge_conflict == 'true' || steps.sync_git.outputs.workflow_diff == 'true' || steps.sync_git.outputs.already_synced == 'true'
         uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9
         env:
           DIRECT_PUSHED: ${{ steps.sync_git.outputs.direct_pushed }}
           NEEDS_SYNC: ${{ steps.sync_git.outputs.needs_sync }}
           MERGE_CONFLICT: ${{ steps.sync_git.outputs.merge_conflict }}
+          WORKFLOW_DIFF: ${{ steps.sync_git.outputs.workflow_diff }}
+          WORKFLOW_FILES: ${{ steps.sync_git.outputs.workflow_files }}
+          ALREADY_SYNCED: ${{ steps.sync_git.outputs.already_synced }}
           MAIN_SHA: ${{ steps.sync_git.outputs.main_sha }}
           BETA_SHA: ${{ steps.sync_git.outputs.beta_sha }}
         with:
@@ -149,13 +164,83 @@ jobs:
             const repo = context.repo.repo;
             const directPushed = process.env.DIRECT_PUSHED === 'true';
             const mergeConflict = process.env.MERGE_CONFLICT === 'true';
+            const workflowDiff = process.env.WORKFLOW_DIFF === 'true';
+            const workflowFiles = (process.env.WORKFLOW_FILES || '')
+              .split(/\r?\n/)
+              .map((line) => line.trim())
+              .filter(Boolean);
+            const alreadySynced = process.env.ALREADY_SYNCED === 'true';
             const mainSha = process.env.MAIN_SHA || '';
             const betaSha = process.env.BETA_SHA || '';
             const headBranch = 'sync/beta-from-main';
             const baseBranch = 'beta';
+            const CONFLICT_TITLE_PREFIX = 'Sync beta with main conflict';
+            const WORKFLOW_DIFF_TITLE_PREFIX = 'Sync beta with main blocked by workflow diff';
+
+            const upsertBlockerIssue = async (titlePrefix, issueTitle, issueBody) => {
+              const { data: openIssues } = await github.rest.issues.listForRepo({
+                owner,
+                repo,
+                state: 'open',
+                labels: 'ci',
+                per_page: 25,
+              });
+              const existingIssue = openIssues.find(
+                (iss) => !iss.pull_request && iss.title.startsWith(titlePrefix)
+              );
+              if (existingIssue) {
+                await github.rest.issues.update({
+                  owner,
+                  repo,
+                  issue_number: existingIssue.number,
+                  title: issueTitle,
+                  body: issueBody,
+                });
+                core.info(`Updated sync blocker issue #${existingIssue.number}: ${existingIssue.html_url}`);
+              } else {
+                const { data: createdIssue } = await github.rest.issues.create({
+                  owner,
+                  repo,
+                  title: issueTitle,
+                  body: issueBody,
+                  labels: ['ci'],
+                });
+                core.info(`Created sync blocker issue #${createdIssue.number}: ${createdIssue.html_url}`);
+              }
+            };
+
+            const closeStaleSyncIssues = async () => {
+              const { data: openIssues } = await github.rest.issues.listForRepo({
+                owner,
+                repo,
+                state: 'open',
+                labels: 'ci',
+                per_page: 25,
+              });
+              for (const iss of openIssues) {
+                if (
+                  !iss.pull_request &&
+                  (iss.title.startsWith(CONFLICT_TITLE_PREFIX) ||
+                    iss.title.startsWith(WORKFLOW_DIFF_TITLE_PREFIX))
+                ) {
+                  await github.rest.issues.update({
+                    owner,
+                    repo,
+                    issue_number: iss.number,
+                    state: 'closed',
+                  });
+                  core.info(`Closed resolved sync blocker issue #${iss.number}`);
+                }
+              }
+            };
+
+            if (alreadySynced) {
+              await closeStaleSyncIssues();
+              return;
+            }
 
             if (mergeConflict) {
-              const conflictTitle = `Sync beta with main conflict (${mainSha})`;
+              const conflictTitle = `${CONFLICT_TITLE_PREFIX} (${mainSha})`;
               const conflictBody = [
                 '## Summary',
                 '',
@@ -171,36 +256,44 @@ jobs:
                 '```',
               ].join('\n');
 
-              const { data: openIssues } = await github.rest.issues.listForRepo({
-                owner,
-                repo,
-                state: 'open',
-                labels: 'ci',
-                per_page: 25,
-              });
-              const existingIssue = openIssues.find(
-                (iss) => !iss.pull_request && iss.title.startsWith('Sync beta with main conflict')
-              );
-              if (existingIssue) {
-                await github.rest.issues.update({
-                  owner,
-                  repo,
-                  issue_number: existingIssue.number,
-                  title: conflictTitle,
-                  body: conflictBody,
-                });
-                core.info(`Updated conflict issue #${existingIssue.number}: ${existingIssue.html_url}`);
-              } else {
-                const { data: createdIssue } = await github.rest.issues.create({
-                  owner,
-                  repo,
-                  title: conflictTitle,
-                  body: conflictBody,
-                  labels: ['ci'],
-                });
-                core.info(`Created conflict issue #${createdIssue.number}: ${createdIssue.html_url}`);
-              }
+              await upsertBlockerIssue(CONFLICT_TITLE_PREFIX, conflictTitle, conflictBody);
               core.setFailed(`Merge conflict syncing origin/main (${mainSha}) into origin/beta (${betaSha}).`);
+              return;
+            }
+
+            if (workflowDiff) {
+              const diffTitle = `${WORKFLOW_DIFF_TITLE_PREFIX} (${mainSha})`;
+              const runUrl =
+                context.serverUrl && context.runId
+                  ? `${context.serverUrl}/${owner}/${repo}/actions/runs/${context.runId}`
+                  : '';
+              const diffBody = [
+                '## Summary',
+                '',
+                `Automatic back-merge of \`main\` (\`${mainSha}\`) into \`beta\` (\`${betaSha}\`) touches \`.github/workflows/*\`, which \`GITHUB_TOKEN\` (\`github-actions[bot]\`) cannot push without \`workflows: write\` permission.`,
+                ...(runUrl ? ['', `- **Workflow Run**: [${context.runId}](${runUrl})`] : []),
+                '',
+                '### Workflow Files Requiring Local Sync',
+                '',
+                ...(workflowFiles.length > 0
+                  ? workflowFiles.map((f) => `- \`${f}\``)
+                  : ['- `.github/workflows/*`']),
+                '',
+                '### Resolution Steps',
+                '',
+                '```bash',
+                'git fetch origin +refs/heads/main:refs/remotes/origin/main +refs/heads/beta:refs/remotes/origin/beta',
+                'git checkout -B sync/beta-from-main origin/beta',
+                'git merge --no-ff origin/main',
+                'git push -u origin sync/beta-from-main',
+                '# open or update the sync PR targeting beta and merge via --merge (never squash)',
+                '```',
+              ].join('\n');
+
+              await upsertBlockerIssue(WORKFLOW_DIFF_TITLE_PREFIX, diffTitle, diffBody);
+              core.setFailed(
+                `Workflow diff syncing origin/main (${mainSha}) into origin/beta (${betaSha}) requires local workflow-scoped sync.`
+              );
               return;
             }
 
@@ -229,23 +322,7 @@ jobs:
                 core.info(`Closed stale sync PR #${stalePr.number}`);
               }
 
-              const { data: openIssues } = await github.rest.issues.listForRepo({
-                owner,
-                repo,
-                state: 'open',
-                labels: 'ci',
-                per_page: 25,
-              });
-              for (const iss of openIssues) {
-                if (!iss.pull_request && iss.title.startsWith('Sync beta with main conflict')) {
-                  await github.rest.issues.update({
-                    owner,
-                    repo,
-                    issue_number: iss.number,
-                    state: 'closed',
-                  });
-                }
-              }
+              await closeStaleSyncIssues();
 
               try {
                 await github.rest.actions.createWorkflowDispatch({
@@ -273,6 +350,8 @@ jobs:
                 .write();
               return;
             }
+
+            await closeStaleSyncIssues();
 
             const title = `Sync beta with main (${mainSha})`;
 
