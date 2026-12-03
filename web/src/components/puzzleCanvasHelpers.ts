@@ -666,6 +666,32 @@ export function releaseLayerSelectionBuffers(cache: LayerCanvasCache): void {
 }
 
 /**
+ * Returns true when any swatch present in `prevPalette` was removed or modified
+ * in RGB channels in `nextPalette` (ignoring pure swatch appends from AI zooms).
+ */
+export function didExistingPaletteSwatchesChange(
+  prevPalette: readonly PaletteColor[] | null | undefined,
+  nextPalette: readonly PaletteColor[] | null | undefined
+): boolean {
+  if (!prevPalette || prevPalette === nextPalette) return false;
+  if (!nextPalette) return prevPalette.length > 0;
+  const nextById = new Map<number, PaletteColor>();
+  for (let i = 0; i < nextPalette.length; i++) {
+    const c = nextPalette[i];
+    if (c) nextById.set(c.id, c);
+  }
+  for (let i = 0; i < prevPalette.length; i++) {
+    const prev = prevPalette[i];
+    if (!prev) continue;
+    const next = nextById.get(prev.id);
+    if (!next || next.r !== prev.r || next.g !== prev.g || next.b !== prev.b) {
+      return true;
+    }
+  }
+  return false;
+}
+
+/**
  * Releases all offscreen GPU canvas backing buffers held by a LayerCanvasCache.
  */
 export function disposeLayerCanvasCache(cache: LayerCanvasCache): void {

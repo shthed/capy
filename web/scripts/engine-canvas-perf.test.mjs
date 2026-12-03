@@ -646,6 +646,7 @@ export async function runEngineCanvasPerfTests(vite) {
     const { computeRegionDragSelection } = pipelineMod;
     const { getDisplayNumberMap } = paletteDockMod;
     const {
+      didExistingPaletteSwatchesChange,
       extractLayerSilhouetteContours,
       hasLayerHighlightCandidates,
       patchDirtyHighlightRegions,
@@ -933,6 +934,19 @@ export async function runEngineCanvasPerfTests(vite) {
       base.palette[0]
     );
     assert.deepEqual(dirtyBox, { minX: 0, minY: 0, maxX: 7, maxY: 15 });
+
+    // 6f-2. didExistingPaletteSwatchesChange skips pure AI swatch appends but catches edits/removals
+    const palBefore = [
+      { id: 1, r: 200, g: 40, b: 40, hex: '#c82828' },
+      { id: 2, r: 40, g: 200, b: 40, hex: '#28c828' },
+    ];
+    const palAppended = [...palBefore, { id: 3, r: 40, g: 40, b: 200, hex: '#2828c8' }];
+    const palEdited = [palBefore[0], { id: 2, r: 45, g: 200, b: 40, hex: '#2dc828' }];
+    const palRemoved = [palBefore[0]];
+    assert.equal(didExistingPaletteSwatchesChange(palBefore, palBefore), false);
+    assert.equal(didExistingPaletteSwatchesChange(palBefore, palAppended), false);
+    assert.equal(didExistingPaletteSwatchesChange(palBefore, palEdited), true);
+    assert.equal(didExistingPaletteSwatchesChange(palBefore, palRemoved), true);
 
     // 6g. artworkExporter skips < 0.5px nested layers during preview generation
     let createdCanvases = 0;

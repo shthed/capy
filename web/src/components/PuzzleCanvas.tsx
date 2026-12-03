@@ -42,6 +42,7 @@ import {
   computeFocusViewportForBounds,
   computeHighlightOverlayAlpha,
   computeLayerTexelRatio,
+  didExistingPaletteSwatchesChange,
   disposeLayerCanvasCache,
   drawCroppedCanvasImage,
   DrawPuzzleLayersParams,
@@ -2074,6 +2075,7 @@ export const PuzzleCanvas: React.FC<PuzzleCanvasProps> = React.memo(({
       } else {
         for (const cache of layerCachesRef.current.values()) {
           cache.lastMode = null;
+          cache.silhouetteFilledVersion = -1;
           if (!isDetailMode) {
             cache.sourcePixels = null;
           }
@@ -4619,6 +4621,7 @@ function reconcileLayerCachesForPuzzleTransition(
     }
   }
   const isDetailMode = regionColorMode === 'DETAIL';
+  const paletteChanged = didExistingPaletteSwatchesChange(prevPuzzle?.palette, nextPuzzle.palette);
   for (const [layerId, cache] of caches) {
     const nextLayer = nextById.get(layerId);
     if (!nextLayer || !canReuseLayerCacheBuffers(cache.layerRef, nextLayer)) {
@@ -4638,11 +4641,13 @@ function reconcileLayerCachesForPuzzleTransition(
       cache.silhouetteWorldX = NaN;
     }
     if (
+      paletteChanged ||
       cache.lastMode !== regionColorMode ||
       cache.lastFreeColor !== isFreeColorMode ||
       !haveSameOverlappingDeeperChildren(nextLayer, prevPuzzle?.nestedLayers, nextLayers)
     ) {
       cache.lastMode = null;
+      cache.silhouetteFilledVersion = -1;
     }
     if (!isDetailMode && cache.sourcePixels) {
       cache.sourcePixels = null;
@@ -6173,18 +6178,22 @@ function drawRegionLabelAndGlow(
   hintTextColor: string,
   isEffectivePreview: boolean
 ): void {
-  if (
-    screenX < -cullPad ||
-    screenX > viewW + cullPad ||
-    screenY < -cullPad ||
-    screenY > viewH + cullPad
-  ) {
-    return;
-  }
-
   const isActive = region.colorId === activeColorId;
   const isHinted = region.id === hintRegionId;
   const screenMinDim = worldMinDim * effScale;
+  const effPad =
+    !isEffectivePreview && drawGlowCircle && (isActive || isHinted)
+      ? Math.max(cullPad, screenMinDim * 0.45 + 12)
+      : cullPad;
+
+  if (
+    screenX < -effPad ||
+    screenX > viewW + effPad ||
+    screenY < -effPad ||
+    screenY > viewH + effPad
+  ) {
+    return;
+  }
 
   if (!isEffectivePreview && drawGlowCircle && (isActive || isHinted)) {
     drawRegionCentroidGlows(
