@@ -2593,6 +2593,77 @@ export async function runCiReviewGateTests({ projectRoot, logUnitStart, logUnitP
     );
     assert.equal(gateHeldDisablesAutoMergeRes.calls.merge.length, 0);
 
+    // review:owner-required on beta displays Owner approval REQUIRED heading, checklist bullet, and disables auto-merge until approved
+    const gateBetaOwnerRequiredPendingRes = await runReviewGateCase({
+      prAuthor: 'github-actions[bot]',
+      baseRef: 'beta',
+      headSha: gateHeadSha,
+      nodeId: 'PR_node_742_owner_req',
+      body: validStrictPrBody,
+      labels: ['review:ai-approved', 'review:owner-required'],
+      autoMerge: { merge_method: 'SQUASH' },
+    });
+    assert.equal(gateBetaOwnerRequiredPendingRes.status.state, 'pending');
+    assert.equal(
+      gateBetaOwnerRequiredPendingRes.status.description,
+      'Beta (Owner approval required): Blocked by Project Owner approval (review:owner-required)'
+    );
+    assert.equal(
+      gateBetaOwnerRequiredPendingRes.calls.createComment[0].body.includes(
+        '**Target**: `beta` (**Owner approval REQUIRED** (`review:owner-required`))'
+      ),
+      true
+    );
+    assert.equal(
+      gateBetaOwnerRequiredPendingRes.calls.createComment[0].body.includes(
+        '- [ ] **Human Project Owner Approval**'
+      ),
+      true
+    );
+    assert.equal(gateBetaOwnerRequiredPendingRes.calls.graphql.length, 1);
+    assert.equal(
+      gateBetaOwnerRequiredPendingRes.calls.graphql[0].query.includes('disablePullRequestAutoMerge'),
+      true
+    );
+    assert.equal(
+      gateBetaOwnerRequiredPendingRes.calls.graphql[0].variables.pullRequestId,
+      'PR_node_742_owner_req'
+    );
+    assert.equal(gateBetaOwnerRequiredPendingRes.calls.merge.length, 0);
+
+    const gateBetaOwnerRequiredApprovedRes = await runReviewGateCase({
+      prAuthor: 'github-actions[bot]',
+      baseRef: 'beta',
+      headSha: gateHeadSha,
+      nodeId: 'PR_node_742_owner_req',
+      body: validStrictPrBody,
+      labels: ['review:ai-approved', 'review:owner-required'],
+      reviews: [
+        {
+          id: 951,
+          user: { login: 'shthed' },
+          state: 'APPROVED',
+          commit_id: gateHeadSha,
+          submitted_at: '2026-12-03T06:00:00Z',
+        },
+      ],
+    });
+    assert.equal(gateBetaOwnerRequiredApprovedRes.status.state, 'success');
+    assert.equal(
+      gateBetaOwnerRequiredApprovedRes.status.description,
+      'Beta gate passed: AI review (100%) + Owner approval verified'
+    );
+    assert.equal(
+      gateBetaOwnerRequiredApprovedRes.calls.createComment[0].body.includes(
+        '- [x] **Human Project Owner Approval**'
+      ),
+      true
+    );
+    assert.equal(
+      gateBetaOwnerRequiredApprovedRes.calls.graphql[0].query.includes('enablePullRequestAutoMerge'),
+      true
+    );
+
     // (o) Verified sync/beta-from-main -> beta fast-pass & fail-closed checks
     const baseSyncSha = 'basesha000000000000000000000000000000000';
     const mainSyncSha = 'mainsha111111111111111111111111111111111';
@@ -3277,6 +3348,37 @@ export async function runCiReviewGateTests({ projectRoot, logUnitStart, logUnitP
       [
         ['capy/review-gate', 'failure'],
         ['Dual AI & Owner Review Gate', 'failure'],
+      ]
+    );
+
+    // Hold recovery mirroring: if Dual AI & Owner Review Gate status previously failed/held on headSha and hold is resolved on a regular PR review/comment event, both statuses recover to success
+    const gateMainSyncHoldRecoveryRes = await runReviewGateCase({
+      prNumber: 737,
+      prAuthor: 'github-actions[bot]',
+      baseRef: 'beta',
+      headRef: 'sync/beta-from-main',
+      headSha: syncMergeSha,
+      labels: [],
+      aiCommentScore: null,
+      eventName: 'pull_request_review',
+      action: 'submitted',
+      commitsByRef: syncCommitsFixture,
+      compareMap: syncExactCompareFixture,
+      commitStatuses: [
+        {
+          context: 'Dual AI & Owner Review Gate',
+          state: 'failure',
+          description: 'Beta (no Owner approval needed): Blocked by Changes requested / hold',
+          target_url: 'https://github.com/shthed/capy/actions/runs/777',
+        },
+      ],
+      expectedCommitStatusCount: 2,
+    });
+    assert.deepEqual(
+      gateMainSyncHoldRecoveryRes.calls.createCommitStatus.map((s) => [s.context, s.state]),
+      [
+        ['capy/review-gate', 'success'],
+        ['Dual AI & Owner Review Gate', 'success'],
       ]
     );
 
