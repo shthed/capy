@@ -16,11 +16,12 @@ on:
           - main
         default: 'beta'
       title:
-        description: 'Pull request title'
-        required: true
+        description: 'Pull request title (required when state is open)'
+        required: false
         type: string
+        default: ''
       body:
-        description: 'Pull request body markdown (preserved on update if empty)'
+        description: 'Pull request body markdown (preserved on update if empty; optional closing comment when state is closed)'
         required: false
         type: string
         default: ''
@@ -39,6 +40,14 @@ on:
         required: false
         type: string
         default: ''
+      state:
+        description: 'Target PR state (open creates/updates; closed closes an existing bot-authored open PR)'
+        required: false
+        type: choice
+        options:
+          - open
+          - closed
+        default: 'open'
 
 permissions:
   contents: read
@@ -71,6 +80,7 @@ jobs:
           INPUT_DRAFT: ${{ inputs.draft }}
           INPUT_LABELS: ${{ inputs.labels }}
           INPUT_MILESTONE: ${{ inputs.milestone }}
+          INPUT_STATE: ${{ inputs.state }}
         with:
           script: |
             const owner = context.repo.owner;
@@ -121,8 +131,21 @@ jobs:
               return;
             }
 
+            const rawState = String(process.env.INPUT_STATE ?? '').trim().toLowerCase();
+            let targetState = 'open';
+            if (rawState === '' || rawState === 'open') {
+              targetState = 'open';
+            } else if (rawState === 'closed') {
+              targetState = 'closed';
+            } else {
+              core.setFailed(
+                `Invalid "state" value "${process.env.INPUT_STATE}": expected "open" or "closed".`
+              );
+              return;
+            }
+
             const title = String(process.env.INPUT_TITLE ?? '').trim();
-            if (!title) {
+            if (targetState === 'open' && !title) {
               core.setFailed('Input "title" is required and cannot be empty.');
               return;
             }
@@ -160,28 +183,30 @@ jobs:
                   .filter(Boolean)
               ),
             ];
-            const FORBIDDEN_PR_TITLE_PREFIX_RE =
-              /^(?:(?:feat|fix|chore|docs|style|refactor|perf|test|build|ci|revert)(?:\([^)]*\))?!?:|(?:EPIC|US)-\d+\b)/i;
-            const forbiddenPrefixMatch = title.match(FORBIDDEN_PR_TITLE_PREFIX_RE);
-            if (forbiddenPrefixMatch) {
-              core.setFailed(
-                `Forbidden PR title prefix "${forbiddenPrefixMatch[0]}" in "${title}". Use a clean, prefix-free action-oriented title (GitHub labels carry feature/fix/web/android taxonomy).`
-              );
-              return;
-            }
-            const isReleaseOrSyncBetaPr =
-              headBranch.startsWith('sync/') ||
-              labels.some((l) => l.toLowerCase() === 'release') ||
-              /\bchangelog\b/i.test(title);
-            const betaVersionMatch =
-              base === 'beta' && !isReleaseOrSyncBetaPr
-                ? title.match(/\bv\d+\.\d+\.\d+\b/i)
-                : null;
-            if (betaVersionMatch) {
-              core.setFailed(
-                `Version tag "${betaVersionMatch[0]}" is not allowed in regular beta PR titles ("${title}"). Keep beta PR titles version-agnostic (reserve vX.Y.Z for changelog:compile or beta -> main Release Promotion PRs).`
-              );
-              return;
+            if (targetState === 'open' || title) {
+              const FORBIDDEN_PR_TITLE_PREFIX_RE =
+                /^(?:(?:feat|fix|chore|docs|style|refactor|perf|test|build|ci|revert)(?:\([^)]*\))?!?:|(?:EPIC|US)-\d+\b)/i;
+              const forbiddenPrefixMatch = title.match(FORBIDDEN_PR_TITLE_PREFIX_RE);
+              if (forbiddenPrefixMatch) {
+                core.setFailed(
+                  `Forbidden PR title prefix "${forbiddenPrefixMatch[0]}" in "${title}". Use a clean, prefix-free action-oriented title (GitHub labels carry feature/fix/web/android taxonomy).`
+                );
+                return;
+              }
+              const isReleaseOrSyncBetaPr =
+                headBranch.startsWith('sync/') ||
+                labels.some((l) => l.toLowerCase() === 'release') ||
+                /\bchangelog\b/i.test(title);
+              const betaVersionMatch =
+                base === 'beta' && !isReleaseOrSyncBetaPr
+                  ? title.match(/\bv\d+\.\d+\.\d+\b/i)
+                  : null;
+              if (betaVersionMatch) {
+                core.setFailed(
+                  `Version tag "${betaVersionMatch[0]}" is not allowed in regular beta PR titles ("${title}"). Keep beta PR titles version-agnostic (reserve vX.Y.Z for changelog:compile or beta -> main Release Promotion PRs).`
+                );
+                return;
+              }
             }
 
             const milestoneInput = String(process.env.INPUT_MILESTONE ?? '').trim();
@@ -227,7 +252,39 @@ jobs:
 
             let pr = null;
             let action = '';
-            if (openPrs.length > 0) {
+            if (targetState === 'closed') {
+              if (openPrs.length === 0) {
+                core.setFailed(
+                  `Cannot close PR for "${qualifiedHead}" -> "${base}": no open pull request found.`
+                );
+                return;
+              }
+              const existing = openPrs[0];
+              const existingAuthor = (existing.user?.login || '').toLowerCase();
+              if (existingAuthor !== 'github-actions[bot]') {
+                core.setFailed(
+                  `Refusing to close PR #${existing.number} authored by "${existing.user?.login || 'unknown'}"; open-pr.yml may only close PRs authored by "github-actions[bot]".`
+                );
+                return;
+              }
+              if (bodyInput.trim().length > 0 && typeof github.rest.issues?.createComment === 'function') {
+                await github.rest.issues.createComment({
+                  owner,
+                  repo,
+                  issue_number: existing.number,
+                  body: bodyInput,
+                });
+              }
+              const { data: closedPr } = await github.rest.pulls.update({
+                owner,
+                repo,
+                pull_number: existing.number,
+                state: 'closed',
+                ...(title ? { title } : {}),
+              });
+              pr = closedPr;
+              action = 'closed';
+            } else if (openPrs.length > 0) {
               const existing = openPrs[0];
               const existingAuthor = (existing.user?.login || '').toLowerCase();
               if (existingAuthor !== 'github-actions[bot]') {
@@ -272,7 +329,7 @@ jobs:
               action = 'created';
             }
 
-            if (labels.length > 0) {
+            if (targetState !== 'closed' && labels.length > 0) {
               await github.rest.issues.addLabels({
                 owner,
                 repo,
@@ -280,7 +337,7 @@ jobs:
                 labels,
               });
             }
-            if (milestoneNumber !== null) {
+            if (targetState !== 'closed' && milestoneNumber !== null) {
               await github.rest.issues.update({
                 owner,
                 repo,
