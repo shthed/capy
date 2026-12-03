@@ -48,6 +48,7 @@ import {
   DrawPuzzleLayersParams,
   drawPuzzleBackdropIfOpaque,
   drawPuzzleCompositeLayers,
+  evictExcessHydratedLayerImages,
   evictLruLayerCaches,
   extractImagePixelsRgba,
   extractLayerSilhouetteContours,
@@ -64,6 +65,7 @@ import {
   lookupLayerImageFromMap,
   MAX_LIVE_LAYER_CACHES,
   MIN_LAYER_RENDER_SCREEN_PX,
+  partitionLayersForHydration,
   patchDirtyHighlightRegions,
   releaseLayerHighlightBuffers,
   releaseLayerSelectionBuffers,
@@ -73,6 +75,7 @@ import {
   resolveLayerImageSmoothing,
   resolvePuzzleMaxZoomScale,
   resolveUnifiedNearTapRegion,
+  revokeOwnedObjectUrl,
   sampleUnifiedRegionAtWorldPoint,
   strokeLayerSilhouette,
   UnifiedHitResult,
@@ -841,6 +844,7 @@ export const PuzzleCanvas: React.FC<PuzzleCanvasProps> = React.memo(({
   const failedLayerKeysRef = useRef<Set<string>>(new Set());
   const hydrationGenRef = useRef<number>(0);
   const lastHydrationPuzzleRef = useRef<PuzzleData | null>(null);
+  const visibleHydrationKeysRef = useRef<Set<string>>(new Set());
 
   // Pre-allocated hit-testing scratch objects (zero allocations in pointer hot paths)
   const hitScratchRef = useRef<UnifiedHitResult>({ regionId: 0, layerId: null, depth: 0 });
@@ -1209,14 +1213,12 @@ export const PuzzleCanvas: React.FC<PuzzleCanvasProps> = React.memo(({
     [commitTransformState]
   );
 
-  const stopMomentum = useCallback(() => {
-    if (momentumAnimIdRef.current !== null) {
-      cancelAnimationFrame(momentumAnimIdRef.current);
-      momentumAnimIdRef.current = null;
-      isGestureActiveRef.current = false;
+  const clearWheelSettleTimer = useCallback(() => {
+    if (wheelSettleTimerRef.current !== null) {
+      window.clearTimeout(wheelSettleTimerRef.current);
+      wheelSettleTimerRef.current = null;
     }
-    stopFocusCamera(false, true);
-  }, [stopFocusCamera]);
+  }, []);
 
   const finishGestureTransform = useCallback(
     (redrawIfActive: boolean = true) => {
@@ -1229,6 +1231,15 @@ export const PuzzleCanvas: React.FC<PuzzleCanvasProps> = React.memo(({
     },
     [commitTransformState, scheduleCanvasRedraw]
   );
+
+  const stopMomentum = useCallback(() => {
+    if (momentumAnimIdRef.current !== null) {
+      cancelAnimationFrame(momentumAnimIdRef.current);
+      momentumAnimIdRef.current = null;
+      finishGestureTransform(true);
+    }
+    stopFocusCamera(false, true);
+  }, [finishGestureTransform, stopFocusCamera]);
 
   const cancelFocusAnimation = useCallback(
     (commitCurrent: boolean = false) => {
@@ -2254,7 +2265,8 @@ export const PuzzleCanvas: React.FC<PuzzleCanvasProps> = React.memo(({
         highlightStyle,
         hintFillStyle,
         hintColorArgb,
-        activePal
+        activePal,
+        hasHighlightPixelsRef.current
       );
       highlightMetaRef.current = { ...nextMetaBase, filledSnapshot: new Set(filledRegionIds) };
       return;
@@ -2300,6 +2312,8 @@ export const PuzzleCanvas: React.FC<PuzzleCanvasProps> = React.memo(({
 
     if (anyPixel) {
       hCtx.putImageData(imgData, 0, 0);
+    } else {
+      hCtx.clearRect(0, 0, width, height);
     }
     hasHighlightPixelsRef.current = anyPixel;
     highlightMetaRef.current = { ...nextMetaBase, filledSnapshot: new Set(filledRegionIds) };
@@ -2465,6 +2479,7 @@ export const PuzzleCanvas: React.FC<PuzzleCanvasProps> = React.memo(({
       hydrationGenRef.current += 1;
       loadingKeys.clear();
       failedKeys.clear();
+      visibleHydrationKeysRef.current.clear();
     }
 
     const activeKeys = collectActiveLayerImageKeys(puzzle?.nestedLayers);
@@ -2477,38 +2492,68 @@ export const PuzzleCanvas: React.FC<PuzzleCanvasProps> = React.memo(({
 
     const layers = puzzle?.nestedLayers;
     if (!Array.isArray(layers) || layers.length === 0 || !canHydrateBrowserLayerBlobs()) {
+      visibleHydrationKeysRef.current.clear();
       return;
     }
 
     const myGen = hydrationGenRef.current;
-    const prioritizedLayers = orderLayersForHydration(
+    const container = containerRef.current;
+    const { visible, offscreen, visibleKeys } = partitionLayersForHydration(
       layers,
       puzzle,
       scale,
       offset,
-      containerRef.current
+      container?.clientWidth ?? 0,
+      container?.clientHeight ?? 0
     );
-    for (let i = 0; i < prioritizedLayers.length; i++) {
-      const layer = prioritizedLayers[i];
-      const key = layer?.imageBlobKey;
-      if (!key || !activeKeys.has(key)) continue;
-      if (lookupLayerImageFromMap(layerImages, key, layer.layerId)) continue;
-      if (hydratedImages.has(key) || loadingKeys.has(key) || failedKeys.has(key)) continue;
+    visibleHydrationKeysRef.current = visibleKeys;
+    evictExcessHydratedLayerImages(
+      hydratedImages,
+      ownedUrls,
+      layerCachesRef.current,
+      visibleKeys,
+      MAX_HYDRATED_LAYER_IMAGES
+    );
 
-      hydrateSingleLayerImageBlob(
-        key,
-        myGen,
-        hydrationGenRef,
-        ownedUrls,
-        hydratedImages,
-        loadingKeys,
-        failedKeys,
-        layerCachesRef,
-        layerImagesPropRef,
-        isDetailMode,
-        scheduleCanvasRedraw
-      );
-    }
+    const scheduleHydrationBatch = (
+      batch: readonly NestedPuzzleLayer[],
+      capOffscreen: boolean
+    ): void => {
+      for (let i = 0; i < batch.length; i++) {
+        if (capOffscreen && hydratedImages.size + loadingKeys.size >= MAX_HYDRATED_LAYER_IMAGES) {
+          break;
+        }
+        const layer = batch[i];
+        const key = layer?.imageBlobKey;
+        if (!key || !activeKeys.has(key)) continue;
+        if (lookupLayerImageFromMap(layerImages, key, layer.layerId)) continue;
+        const cachedImg = hydratedImages.get(key);
+        if (cachedImg) {
+          if (!capOffscreen) {
+            hydratedImages.delete(key);
+            hydratedImages.set(key, cachedImg);
+          }
+          continue;
+        }
+        if (loadingKeys.has(key) || failedKeys.has(key)) continue;
+        hydrateSingleLayerImageBlob(
+          key,
+          myGen,
+          hydrationGenRef,
+          ownedUrls,
+          hydratedImages,
+          loadingKeys,
+          failedKeys,
+          layerCachesRef,
+          layerImagesPropRef,
+          visibleHydrationKeysRef,
+          isDetailMode,
+          scheduleCanvasRedraw
+        );
+      }
+    };
+    scheduleHydrationBatch(visible, false);
+    scheduleHydrationBatch(offscreen, true);
   }, [puzzle, layerImages, regionColorMode, scale, offset, scheduleCanvasRedraw]);
 
   // Pan to center hinted region (world coordinates across root and all nested layers)
@@ -3154,72 +3199,6 @@ export const PuzzleCanvas: React.FC<PuzzleCanvasProps> = React.memo(({
         );
       }
 
-      // 4. Tap feedback animation dot (ref-driven, zero React state updates)
-      const tapDot = tapDotRef.current;
-      if (tapDot.alpha > 0) {
-        ctx.beginPath();
-        ctx.arc(tapDot.x, tapDot.y, 7 / effScale, 0, Math.PI * 2);
-        ctx.fillStyle = `rgba(56, 189, 248, ${tapDot.alpha * 0.9})`;
-        ctx.fill();
-      }
-
-      // 5. Zero-allocation Co-op Collaborator Paint Ripples (typed ring buffer, zero heap allocs)
-      if (coopRippleBuffer) {
-        const nowMs = performance.now();
-        ctx.save();
-        ctx.lineWidth = 2.5 / effScale;
-        for (let i = 0; i < MAX_COOP_RIPPLES; i++) {
-          const started = coopRippleBuffer.startTimeMs[i];
-          if (started <= 0) continue;
-          const age = nowMs - started;
-          if (age < 0 || age >= COOP_RIPPLE_DURATION_MS) {
-            coopRippleBuffer.startTimeMs[i] = 0;
-            continue;
-          }
-          const progress = age / COOP_RIPPLE_DURATION_MS;
-          const ease = 1 - (1 - progress) * (1 - progress);
-          const radius = (8 + ease * 26) / effScale;
-          ctx.globalAlpha = (1 - progress) * 0.92;
-          ctx.strokeStyle = coopRippleBuffer.strokeHex[i];
-          ctx.beginPath();
-          ctx.arc(coopRippleBuffer.x[i], coopRippleBuffer.y[i], radius, 0, Math.PI * 2);
-          ctx.stroke();
-        }
-        ctx.restore();
-      }
-
-      // 6. Zero-allocation Undo/Redo Focus Pulse Ring (draws user's eye to what changed)
-      const focusPulse = focusPulseRef.current;
-      if (focusPulse.startTimeMs > 0) {
-        const nowMs = performance.now();
-        const age = nowMs - focusPulse.startTimeMs;
-        if (age < 0 || age >= focusPulse.durationMs) {
-          focusPulse.startTimeMs = 0;
-        } else {
-          const progress = age / focusPulse.durationMs;
-          const ease = 1 - (1 - progress) * (1 - progress);
-          const clampedBase = Math.min(focusPulse.baseRadius, 34 / effScale);
-          const minStartRadius = 10 / effScale;
-          const radius = Math.max(minStartRadius, clampedBase * 0.75) + (ease * 24) / effScale;
-          const alpha = (1 - progress) * 0.92;
-          ctx.save();
-          ctx.globalAlpha = alpha;
-          // Crisp light outer halo for visibility on both dark and light artwork
-          ctx.lineWidth = 5 / effScale;
-          ctx.strokeStyle = 'rgba(255, 255, 255, 0.85)';
-          ctx.beginPath();
-          ctx.arc(focusPulse.x, focusPulse.y, radius, 0, Math.PI * 2);
-          ctx.stroke();
-          // Distinct accent ring: amber for Undo, emerald for Redo
-          ctx.lineWidth = 2.75 / effScale;
-          ctx.strokeStyle = focusPulse.kind === 'undo' ? '#f59e0b' : '#10b981';
-          ctx.beginPath();
-          ctx.arc(focusPulse.x, focusPulse.y, radius, 0, Math.PI * 2);
-          ctx.stroke();
-          ctx.restore();
-        }
-      }
-
       ctx.restore(); // Transform restore
 
       // 3. Draw Visible Screen-Space Number Labels & Centroid Glows (eliminates 256x fractional font churn)
@@ -3262,6 +3241,79 @@ export const PuzzleCanvas: React.FC<PuzzleCanvasProps> = React.memo(({
           visBottom,
           isEffectivePreview
         );
+      }
+
+      // 4. Tap feedback animation dot (ref-driven, screen-space over labels)
+      const tapDot = tapDotRef.current;
+      if (tapDot.alpha > 0) {
+        ctx.beginPath();
+        ctx.arc(artScreenX + tapDot.x * effScale, artScreenY + tapDot.y * effScale, 7, 0, Math.PI * 2);
+        ctx.fillStyle = `rgba(56, 189, 248, ${tapDot.alpha * 0.9})`;
+        ctx.fill();
+      }
+
+      // 5. Zero-allocation Co-op Collaborator Paint Ripples (typed ring buffer, zero heap allocs)
+      if (coopRippleBuffer) {
+        const nowMs = performance.now();
+        ctx.save();
+        ctx.lineWidth = 2.5;
+        for (let i = 0; i < MAX_COOP_RIPPLES; i++) {
+          const started = coopRippleBuffer.startTimeMs[i];
+          if (started <= 0) continue;
+          const age = nowMs - started;
+          if (age < 0 || age >= COOP_RIPPLE_DURATION_MS) {
+            coopRippleBuffer.startTimeMs[i] = 0;
+            continue;
+          }
+          const progress = age / COOP_RIPPLE_DURATION_MS;
+          const ease = 1 - (1 - progress) * (1 - progress);
+          const radius = 8 + ease * 26;
+          ctx.globalAlpha = (1 - progress) * 0.92;
+          ctx.strokeStyle = coopRippleBuffer.strokeHex[i];
+          ctx.beginPath();
+          ctx.arc(
+            artScreenX + coopRippleBuffer.x[i] * effScale,
+            artScreenY + coopRippleBuffer.y[i] * effScale,
+            radius,
+            0,
+            Math.PI * 2
+          );
+          ctx.stroke();
+        }
+        ctx.restore();
+      }
+
+      // 6. Zero-allocation Undo/Redo Focus Pulse Ring (draws user's eye to what changed)
+      const focusPulse = focusPulseRef.current;
+      if (focusPulse.startTimeMs > 0) {
+        const nowMs = performance.now();
+        const age = nowMs - focusPulse.startTimeMs;
+        if (age < 0 || age >= focusPulse.durationMs) {
+          focusPulse.startTimeMs = 0;
+        } else {
+          const progress = age / focusPulse.durationMs;
+          const ease = 1 - (1 - progress) * (1 - progress);
+          const clampedBase = Math.min(focusPulse.baseRadius * effScale, 34);
+          const radius = Math.max(10, clampedBase * 0.75) + ease * 24;
+          const alpha = (1 - progress) * 0.92;
+          const pulseScreenX = artScreenX + focusPulse.x * effScale;
+          const pulseScreenY = artScreenY + focusPulse.y * effScale;
+          ctx.save();
+          ctx.globalAlpha = alpha;
+          // Crisp light outer halo for visibility on both dark and light artwork
+          ctx.lineWidth = 5;
+          ctx.strokeStyle = 'rgba(255, 255, 255, 0.85)';
+          ctx.beginPath();
+          ctx.arc(pulseScreenX, pulseScreenY, radius, 0, Math.PI * 2);
+          ctx.stroke();
+          // Distinct accent ring: amber for Undo, emerald for Redo
+          ctx.lineWidth = 2.75;
+          ctx.strokeStyle = focusPulse.kind === 'undo' ? '#f59e0b' : '#10b981';
+          ctx.beginPath();
+          ctx.arc(pulseScreenX, pulseScreenY, radius, 0, Math.PI * 2);
+          ctx.stroke();
+          ctx.restore();
+        }
       }
 
       ctx.restore(); // DPR scale restore
@@ -3559,6 +3611,7 @@ export const PuzzleCanvas: React.FC<PuzzleCanvasProps> = React.memo(({
   // Pointer event handlers for touch/mouse
   const handlePointerDown = (e: React.PointerEvent) => {
     paintedInGestureRef.current = false;
+    clearWheelSettleTimer();
     stopMomentum();
     cancelFocusAnimation(true);
     refreshCanvasRect();
@@ -4017,6 +4070,9 @@ export const PuzzleCanvas: React.FC<PuzzleCanvasProps> = React.memo(({
 
     // Single tap / click detection (instant double-tap jump zoom removed per design)
     if (totalDragDistanceRef.current < 12) {
+      if (isGestureActiveRef.current) {
+        finishGestureTransform(true);
+      }
       // Record this tap release so a subsequent tap within 350ms can trigger double-tap drag zoom
       lastTapUpTimeRef.current = Date.now();
       lastTapUpPosRef.current = { x: e.clientX, y: e.clientY };
@@ -4184,13 +4240,12 @@ export const PuzzleCanvas: React.FC<PuzzleCanvasProps> = React.memo(({
       offsetRef.current.y = clamped.y;
       isGestureActiveRef.current = true;
       scheduleCanvasRedraw();
-      if (wheelSettleTimerRef.current !== null) {
-        window.clearTimeout(wheelSettleTimerRef.current);
-      }
+      clearWheelSettleTimer();
       wheelSettleTimerRef.current = window.setTimeout(() => {
         wheelSettleTimerRef.current = null;
         finishGestureTransform(true);
       }, WHEEL_SETTLE_DELAY_MS);
+      onViewExtentChangedRef.current?.(newScale, clamped.x, clamped.y, w, h);
       onViewportGestureRef.current?.();
       onPuzzleInteractionRef.current?.();
     } else if (hadFocusAnim) {
@@ -4204,18 +4259,32 @@ export const PuzzleCanvas: React.FC<PuzzleCanvasProps> = React.memo(({
     const canvas = canvasRef.current;
     if (!canvas) return;
     const onNativeWheel = (e: WheelEvent) => handleWheelRef.current(e);
+    const syncUncommittedGestureExtent = () => {
+      if (
+        !isGestureActiveRef.current &&
+        wheelSettleTimerRef.current === null &&
+        momentumAnimIdRef.current === null
+      ) {
+        return;
+      }
+      const w = containerRef.current?.clientWidth || (typeof window !== 'undefined' ? window.innerWidth : 0);
+      const h = containerRef.current?.clientHeight || (typeof window !== 'undefined' ? window.innerHeight : 0);
+      onViewExtentChangedRef.current?.(scaleRef.current, offsetRef.current.x, offsetRef.current.y, w, h);
+    };
     canvas.addEventListener('wheel', onNativeWheel, { passive: false });
+    window.addEventListener('beforeunload', syncUncommittedGestureExtent, { capture: true });
+    window.addEventListener('pagehide', syncUncommittedGestureExtent, { capture: true });
     return () => {
       canvas.removeEventListener('wheel', onNativeWheel);
-      if (wheelSettleTimerRef.current !== null) {
-        window.clearTimeout(wheelSettleTimerRef.current);
-        wheelSettleTimerRef.current = null;
-      }
+      window.removeEventListener('beforeunload', syncUncommittedGestureExtent, { capture: true });
+      window.removeEventListener('pagehide', syncUncommittedGestureExtent, { capture: true });
+      clearWheelSettleTimer();
     };
-  }, []);
+  }, [clearWheelSettleTimer]);
 
   // Multi-touch 2-finger focal-point pinch-to-zoom & pan
   const handleTouchStart = (e: React.TouchEvent) => {
+    clearWheelSettleTimer();
     cancelFocusAnimation(true);
     stopFocusCamera(false, true);
     refreshCanvasRect();
@@ -4371,12 +4440,6 @@ export const PuzzleCanvas: React.FC<PuzzleCanvasProps> = React.memo(({
 });
 
 // --- Multi-Layer Cache, Dirty-Rect, Hydration & Composite Helpers ---
-
-function revokeOwnedObjectUrl(objUrl: string): void {
-  if (typeof URL !== 'undefined' && typeof URL.revokeObjectURL === 'function') {
-    URL.revokeObjectURL(objUrl);
-  }
-}
 
 function doesHighlightConfigMatch(
   prevMeta: {
@@ -4671,7 +4734,8 @@ function applyRetainedLayerRegionDiff(
   palMap: Map<number, PaletteColor>,
   paintedRegionColors: Map<number, number> | undefined,
   dirtyLayers: Set<string>,
-  layerPaintVersions: Map<string, number>
+  layerPaintVersions: Map<string, number>,
+  silhouetteChanged: boolean = true
 ): void {
   if (isDetailMode && !cache.sourcePixels && cache.sourceImage && isReadyCanvasImageSource(cache.sourceImage)) {
     cache.sourcePixels = extractImagePixelsRgba(cache.sourceImage, cache.width, cache.height);
@@ -4686,7 +4750,9 @@ function applyRetainedLayerRegionDiff(
     isColoring
   );
   dirtyLayers.add(cache.layerId);
-  layerPaintVersions.set(cache.layerId, (layerPaintVersions.get(cache.layerId) ?? 0) + 1);
+  if (silhouetteChanged) {
+    layerPaintVersions.set(cache.layerId, (layerPaintVersions.get(cache.layerId) ?? 0) + 1);
+  }
 }
 
 function findRetainedCacheRegion(
@@ -4727,7 +4793,8 @@ function syncRetainedLayerCachesForPaintDiff(
   const isColoring = Boolean(isFreeColorMode || puzzle.isFreeColor);
   for (const rId of filledRegionIds) {
     const curCol = paintedRegionColors?.get(rId);
-    if (!prevPainted.has(rId) || curCol !== prevColors.get(rId)) {
+    const wasPainted = prevPainted.has(rId);
+    if (!wasPainted || curCol !== prevColors.get(rId)) {
       const hit = findRetainedCacheRegion(caches, rId);
       if (hit) {
         applyRetainedLayerRegionDiff(
@@ -4739,7 +4806,8 @@ function syncRetainedLayerCachesForPaintDiff(
           palMap,
           paintedRegionColors,
           dirtyLayers,
-          layerPaintVersions
+          layerPaintVersions,
+          !wasPainted
         );
       }
     }
@@ -4757,7 +4825,8 @@ function syncRetainedLayerCachesForPaintDiff(
           palMap,
           paintedRegionColors,
           dirtyLayers,
-          layerPaintVersions
+          layerPaintVersions,
+          true
         );
       }
     }
@@ -4804,7 +4873,8 @@ function patchRootHighlightDelta(
   highlightStyle: RegionHighlightStyle,
   hintFillStyle: HintFillStyle,
   hintColorArgb: number,
-  activePal: PaletteColor | undefined
+  activePal: PaletteColor | undefined,
+  prevHasHighlightPixels: boolean
 ): boolean {
   const dirtyRootIds = new Set<number>();
   for (const rId of nextFilled) {
@@ -4813,36 +4883,38 @@ function patchRootHighlightDelta(
   for (const rId of prevFilled) {
     if (!nextFilled.has(rId) && rootRegionById.has(rId)) dirtyRootIds.add(rId);
   }
-  if (dirtyRootIds.size > 0) {
-    const bounds = patchDirtyHighlightRegions(
-      imgData.data,
-      width,
-      height,
-      borderMap,
-      rootRegionById,
-      dirtyRootIds,
-      nextFilled,
-      activeColorId,
-      hintRegionId,
-      highlightMatching,
-      highlightStyle,
-      hintFillStyle,
-      hintColorArgb,
-      activePal
-    );
-    if (bounds) {
-      hCtx.putImageData(
-        imgData,
-        0,
-        0,
-        bounds.minX,
-        bounds.minY,
-        bounds.maxX - bounds.minX + 1,
-        bounds.maxY - bounds.minY + 1
-      );
-    }
+  if (dirtyRootIds.size === 0) {
+    return prevHasHighlightPixels;
   }
-  return true;
+  const bounds = patchDirtyHighlightRegions(
+    imgData.data,
+    width,
+    height,
+    borderMap,
+    rootRegionById,
+    dirtyRootIds,
+    nextFilled,
+    activeColorId,
+    hintRegionId,
+    highlightMatching,
+    highlightStyle,
+    hintFillStyle,
+    hintColorArgb,
+    activePal
+  );
+  if (bounds) {
+    hCtx.putImageData(
+      imgData,
+      0,
+      0,
+      bounds.minX,
+      bounds.minY,
+      bounds.maxX - bounds.minX + 1,
+      bounds.maxY - bounds.minY + 1
+    );
+    return true;
+  }
+  return prevHasHighlightPixels;
 }
 
 function disposeAllLayerCaches(caches: Map<string, LayerCanvasCache>): void {
@@ -4927,83 +4999,6 @@ function purgeStaleOwnedLayerUrls(
   }
 }
 
-function evictExcessHydratedLayerImages(
-  hydratedImages: Map<string, HTMLImageElement>,
-  ownedUrls: Map<string, string>,
-  layerCaches: ReadonlyMap<string, LayerCanvasCache>,
-  maxEntries: number
-): void {
-  if (hydratedImages.size <= maxEntries) return;
-  const activeCacheKeys = new Set<string>();
-  for (const cache of layerCaches.values()) {
-    const k = cache.layerRef.imageBlobKey;
-    if (k) activeCacheKeys.add(k);
-  }
-  for (const key of hydratedImages.keys()) {
-    if (hydratedImages.size <= maxEntries) break;
-    if (activeCacheKeys.has(key)) continue;
-    const url = ownedUrls.get(key);
-    if (url) {
-      revokeOwnedObjectUrl(url);
-      ownedUrls.delete(key);
-    }
-    hydratedImages.delete(key);
-  }
-  if (hydratedImages.size <= maxEntries) return;
-  for (const key of hydratedImages.keys()) {
-    if (hydratedImages.size <= maxEntries) break;
-    const url = ownedUrls.get(key);
-    if (url) {
-      revokeOwnedObjectUrl(url);
-      ownedUrls.delete(key);
-    }
-    hydratedImages.delete(key);
-  }
-}
-
-function orderLayersForHydration(
-  layers: readonly NestedPuzzleLayer[],
-  puzzle: PuzzleData | null | undefined,
-  scale: number,
-  offset: { x: number; y: number },
-  container: HTMLDivElement | null
-): readonly NestedPuzzleLayer[] {
-  if (layers.length <= 1 || !puzzle || !container) return layers;
-  const w = container.clientWidth;
-  const h = container.clientHeight;
-  if (w <= 0 || h <= 0) return layers;
-  const baseScale = Math.min(w / puzzle.width, h / puzzle.height) * 0.92;
-  const effScale = scale * baseScale;
-  if (effScale <= 0) return layers;
-  const baseOffsetX = (w - puzzle.width * baseScale) / 2;
-  const baseOffsetY = (h - puzzle.height * baseScale) / 2;
-  const visLeft = (-offset.x - baseOffsetX) / effScale;
-  const visTop = (-offset.y - baseOffsetY) / effScale;
-  const visRight = visLeft + w / effScale;
-  const visBottom = visTop + h / effScale;
-
-  const visible: NestedPuzzleLayer[] = [];
-  const offscreen: NestedPuzzleLayer[] = [];
-  for (let i = 0; i < layers.length; i++) {
-    const layer = layers[i];
-    const b = layer?.worldBounds;
-    if (!b || !isValidNormalizedRect(b)) {
-      offscreen.push(layer);
-      continue;
-    }
-    const wx = b.x * puzzle.width;
-    const wy = b.y * puzzle.height;
-    const ww = b.width * puzzle.width;
-    const wh = b.height * puzzle.height;
-    if (wx + ww >= visLeft && wx <= visRight && wy + wh >= visTop && wy <= visBottom) {
-      visible.push(layer);
-    } else {
-      offscreen.push(layer);
-    }
-  }
-  return visible.length === 0 || offscreen.length === 0 ? layers : [...visible, ...offscreen];
-}
-
 function syncMaterializedLayerSourceImages(
   layerCaches: Map<string, LayerCanvasCache>,
   layerImages: LayerImageMapLike | undefined,
@@ -5046,6 +5041,7 @@ function hydrateSingleLayerImageBlob(
   failedKeys: Set<string>,
   layerCachesRef: React.MutableRefObject<Map<string, LayerCanvasCache>>,
   layerImagesPropRef: React.MutableRefObject<LayerImageMapLike | undefined>,
+  visibleHydrationKeysRef: React.MutableRefObject<Set<string>>,
   isDetailMode: boolean,
   scheduleCanvasRedraw: () => void
 ): void {
@@ -5079,6 +5075,7 @@ function hydrateSingleLayerImageBlob(
           hydratedImages,
           ownedUrls,
           layerCachesRef.current,
+          visibleHydrationKeysRef.current,
           MAX_HYDRATED_LAYER_IMAGES
         );
         const cacheUpdated = syncMaterializedLayerSourceImages(
@@ -5138,7 +5135,8 @@ function applySingleRegionBaseUpdate(
     paletteMap: Map<number, PaletteColor>,
     customColors?: Map<number, number>,
     isFreeColor?: boolean
-  ) => void
+  ) => void,
+  silhouetteChanged: boolean = true
 ): void {
   if (entry.layer === null) {
     writeRegionToImageData(
@@ -5159,7 +5157,9 @@ function applySingleRegionBaseUpdate(
     return;
   }
   const layerId = entry.layer.layerId;
-  layerPaintVersions.set(layerId, (layerPaintVersions.get(layerId) ?? 0) + 1);
+  if (silhouetteChanged) {
+    layerPaintVersions.set(layerId, (layerPaintVersions.get(layerId) ?? 0) + 1);
+  }
   const cache = layerCaches.get(layerId);
   if (cache && cache.layerRef.regions === entry.layer.regions) {
     if (isDetailMode && !cache.sourcePixels && cache.sourceImage && isReadyCanvasImageSource(cache.sourceImage)) {
@@ -5268,7 +5268,8 @@ function applyIncrementalBaseCanvasUpdate(
 
   for (const rId of filledRegionIds) {
     const curCol = paintedRegionColors?.get(rId);
-    if (!prevPainted.has(rId) || curCol !== prevColors.get(rId)) {
+    const wasPainted = prevPainted.has(rId);
+    if (!wasPainted || curCol !== prevColors.get(rId)) {
       const entry = worldMap.get(rId);
       if (entry) {
         applySingleRegionBaseUpdate(
@@ -5286,7 +5287,8 @@ function applyIncrementalBaseCanvasUpdate(
           isDetailMode,
           isFreeColorMode,
           isColoring,
-          writeRegionToImageData
+          writeRegionToImageData,
+          !wasPainted
         );
       }
       prevPainted.add(rId);
@@ -5317,7 +5319,8 @@ function applyIncrementalBaseCanvasUpdate(
           isDetailMode,
           isFreeColorMode,
           isColoring,
-          writeRegionToImageData
+          writeRegionToImageData,
+          true
         );
       }
       prevPainted.delete(rId);
@@ -5529,6 +5532,8 @@ function syncLayerHighlightCanvas(
   highlightVersion: number,
   highlightConfigVersion: number
 ): void {
+  if (cache.highlightVersion === highlightVersion) return;
+
   if (
     !hasLayerHighlightCandidates(
       cache.layerRef.regions,
@@ -5545,7 +5550,6 @@ function syncLayerHighlightCanvas(
     return;
   }
 
-  if (cache.highlightVersion === highlightVersion) return;
   const activePal = puzzle.palette.find((c) => c.id === activeColorId);
 
   if (
@@ -5590,9 +5594,9 @@ function syncLayerHighlightCanvas(
           bounds.maxX - bounds.minX + 1,
           bounds.maxY - bounds.minY + 1
         );
+        cache.hasHighlightPixels = true;
       }
       dirtyIds.clear();
-      cache.hasHighlightPixels = true;
       cache.highlightVersion = highlightVersion;
       return;
     }
@@ -5638,6 +5642,8 @@ function syncLayerHighlightCanvas(
   );
   if (anyPixel) {
     hCtx.putImageData(imgData, 0, 0);
+  } else {
+    hCtx.clearRect(0, 0, cache.width, cache.height);
   }
   cache.hasHighlightPixels = anyPixel;
   cache.highlightVersion = highlightVersion;
@@ -6144,6 +6150,8 @@ interface LabelRenderFontState {
   lastAppliedFont: string;
 }
 
+const RENDER_LABEL_FONT_STATE: LabelRenderFontState = { lastAppliedFont: '' };
+
 function drawRegionLabelAndGlow(
   ctx: CanvasRenderingContext2D,
   fontState: LabelRenderFontState,
@@ -6293,7 +6301,8 @@ function renderLabels(
   const effMinScreen = minLabelSize * labelScale;
   const effMaxScreen = maxLabelSize * labelScale;
   const cullPad = Math.max(48, effMaxScreen * 2 + 24);
-  const fontState: LabelRenderFontState = { lastAppliedFont: '' };
+  const fontState = RENDER_LABEL_FONT_STATE;
+  fontState.lastAppliedFont = '';
 
   const normalTextColor = isEffectivePreview ? '#0f172a' : '#334155';
   const activeTextColor = '#d97706';

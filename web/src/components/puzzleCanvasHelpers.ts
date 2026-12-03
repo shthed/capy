@@ -3065,3 +3065,122 @@ export function bleedOpaqueEdgeIntoCoveredHoles(
   }
 }
 
+export function revokeOwnedObjectUrl(objUrl: string): void {
+  if (typeof URL !== 'undefined' && typeof URL.revokeObjectURL === 'function') {
+    URL.revokeObjectURL(objUrl);
+  }
+}
+
+export interface LayerHydrationPartition {
+  visible: readonly NestedPuzzleLayer[];
+  offscreen: readonly NestedPuzzleLayer[];
+  visibleKeys: Set<string>;
+}
+
+/**
+ * Splits nested layers into currently visible and offscreen buckets for async image hydration.
+ */
+export function partitionLayersForHydration(
+  layers: readonly NestedPuzzleLayer[],
+  puzzle: Pick<PuzzleData, 'width' | 'height'> | null | undefined,
+  scale: number,
+  offset: { x: number; y: number },
+  containerWidth: number,
+  containerHeight: number
+): LayerHydrationPartition {
+  const visibleKeys = new Set<string>();
+  if (layers.length === 0 || !puzzle || containerWidth <= 0 || containerHeight <= 0) {
+    return { visible: [], offscreen: layers, visibleKeys };
+  }
+  const baseScale = Math.min(containerWidth / puzzle.width, containerHeight / puzzle.height) * 0.92;
+  const effScale = scale * baseScale;
+  if (effScale <= 0) {
+    return { visible: [], offscreen: layers, visibleKeys };
+  }
+  const baseOffsetX = (containerWidth - puzzle.width * baseScale) / 2;
+  const baseOffsetY = (containerHeight - puzzle.height * baseScale) / 2;
+  const visLeft = (-offset.x - baseOffsetX) / effScale;
+  const visTop = (-offset.y - baseOffsetY) / effScale;
+  const visRight = visLeft + containerWidth / effScale;
+  const visBottom = visTop + containerHeight / effScale;
+
+  const visible: NestedPuzzleLayer[] = [];
+  const offscreen: NestedPuzzleLayer[] = [];
+  for (let i = 0; i < layers.length; i++) {
+    const layer = layers[i];
+    const b = layer?.worldBounds;
+    if (!b || !isValidNormalizedRect(b)) {
+      offscreen.push(layer);
+      continue;
+    }
+    const wx = b.x * puzzle.width;
+    const wy = b.y * puzzle.height;
+    const ww = b.width * puzzle.width;
+    const wh = b.height * puzzle.height;
+    if (wx + ww >= visLeft && wx <= visRight && wy + wh >= visTop && wy <= visBottom) {
+      visible.push(layer);
+      if (typeof layer.imageBlobKey === 'string' && layer.imageBlobKey.length > 0) {
+        visibleKeys.add(layer.imageBlobKey);
+      }
+    } else {
+      offscreen.push(layer);
+    }
+  }
+  return { visible, offscreen, visibleKeys };
+}
+
+function deleteOwnedHydratedEntry(
+  key: string,
+  hydratedImages: Map<string, HTMLImageElement>,
+  ownedUrls: Map<string, string>,
+  layerCaches?: Map<string, LayerCanvasCache>
+): void {
+  const url = ownedUrls.get(key);
+  if (url) {
+    revokeOwnedObjectUrl(url);
+    ownedUrls.delete(key);
+  }
+  hydratedImages.delete(key);
+  if (layerCaches) {
+    for (const cache of layerCaches.values()) {
+      if (cache.layerRef.imageBlobKey === key) {
+        cache.sourceImage = null;
+        cache.sourcePixels = null;
+        cache.lastMaskedPreviewImage = null;
+        cache.lastMode = null;
+        cache.lastImageLoaded = false;
+      }
+    }
+  }
+}
+
+/**
+ * Evicts offscreen hydrated layer images beyond `maxEntries` while keeping visible keys pinned.
+ */
+export function evictExcessHydratedLayerImages(
+  hydratedImages: Map<string, HTMLImageElement>,
+  ownedUrls: Map<string, string>,
+  layerCaches: Map<string, LayerCanvasCache>,
+  visibleKeys: ReadonlySet<string>,
+  maxEntries: number
+): void {
+  if (hydratedImages.size <= maxEntries) return;
+  const activeCacheKeys = new Set<string>();
+  for (const cache of layerCaches.values()) {
+    const k = cache.layerRef.imageBlobKey;
+    if (k) activeCacheKeys.add(k);
+  }
+  for (const key of hydratedImages.keys()) {
+    if (hydratedImages.size <= maxEntries) break;
+    if (visibleKeys.has(key) || activeCacheKeys.has(key)) continue;
+    deleteOwnedHydratedEntry(key, hydratedImages, ownedUrls);
+  }
+  if (hydratedImages.size <= maxEntries) return;
+  for (const key of hydratedImages.keys()) {
+    if (hydratedImages.size <= maxEntries) break;
+    if (visibleKeys.has(key)) continue;
+    deleteOwnedHydratedEntry(key, hydratedImages, ownedUrls, layerCaches);
+  }
+}
+
+

@@ -358,7 +358,9 @@ export function usePaintController(params: UsePaintControllerParams) {
               const cached = StorageService.loadSnapshots().find(
                 (s) => s.id === state.activeSnapshotId
               );
-              snapEpoch = cached?.resetEpoch ?? 0;
+              if (cached) {
+                snapEpoch = cached.resetEpoch ?? 0;
+              }
             }
             StorageService.saveActiveState({
               ...state,

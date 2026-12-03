@@ -126,9 +126,16 @@ export function registerStorageCacheInvalidator(invalidate: () => void): void {
   });
 }
 
-export function hasPendingWriteForKey(storageKey: string, backupKey: string): boolean {
+export function hasPendingWriteForKey(
+  storageKey: string,
+  backupKey: string,
+  expectedLocalRaw?: string
+): boolean {
+  const hasMismatchedPendingBackup =
+    pendingBackupWrites.has(backupKey) &&
+    (expectedLocalRaw === undefined || pendingBackupWrites.get(backupKey) !== expectedLocalRaw);
   return (
-    pendingBackupWrites.has(backupKey) ||
+    hasMismatchedPendingBackup ||
     pendingLocalHealWrites.has(storageKey) ||
     staleNativeBackupKeys.has(backupKey) ||
     quotaFailedLocalKeys.has(storageKey) ||

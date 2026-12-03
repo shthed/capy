@@ -180,7 +180,7 @@ function getFreshActiveStateCache(
   if (
     activeStateCache.storageKey !== storageKey ||
     activeStateCache.backupKey !== backupKey ||
-    hasPendingWriteForKey(storageKey, backupKey) ||
+    hasPendingWriteForKey(storageKey, backupKey, activeStateCache.localRaw) ||
     activeStateCache.storageRef !== getLocalStorageRef() ||
     activeStateCache.bridgeRef !== getNativeBridgeRef()
   ) {
@@ -212,7 +212,11 @@ export function loadActiveState(): ActiveSessionState | null {
       return null;
     }
     const currentLocal = SafeLocalStore.getItem(storageKey);
-    if (typeof currentLocal === 'string' && currentLocal === raw && !hasPendingWriteForKey(storageKey, backupKey)) {
+    if (
+      typeof currentLocal === 'string' &&
+      currentLocal === raw &&
+      !hasPendingWriteForKey(storageKey, backupKey, raw)
+    ) {
       let parsedMaxTs = 0;
       try {
         const rec = JSON.parse(raw) as Record<string, unknown>;
@@ -267,7 +271,13 @@ export function saveActiveState(state: ActiveSessionState): void {
     const serialized = JSON.stringify(payload);
     writeLocalAndScheduleBackup(storageKey, backupKey, serialized);
     const currentLocal = SafeLocalStore.getItem(storageKey);
-    if (typeof currentLocal === 'string' && currentLocal === serialized) {
+    const payloadRec = payload as unknown as Record<string, unknown>;
+    if (
+      typeof currentLocal === 'string' &&
+      currentLocal === serialized &&
+      !hasPendingWriteForKey(storageKey, backupKey, serialized) &&
+      validateActiveStateRecord(payloadRec)
+    ) {
       activeStateCache = {
         storageKey,
         backupKey,
@@ -275,12 +285,13 @@ export function saveActiveState(state: ActiveSessionState): void {
         storageRef: getLocalStorageRef(),
         bridgeRef: getNativeBridgeRef(),
         maxTs: savedAt,
-        state: cloneActiveSessionState(payload),
+        state: cloneActiveSessionState(normalizeActiveStateRecord(payloadRec)),
       };
     } else {
       activeStateCache = null;
     }
   } catch (err) {
+    activeStateCache = null;
     reportSwallowed('ActiveSessionStorage.saveActiveState', err);
   }
 }

@@ -647,11 +647,17 @@ export async function runEngineCanvasPerfTests(vite) {
     const { getDisplayNumberMap } = paletteDockMod;
     const {
       didExistingPaletteSwatchesChange,
+      evictExcessHydratedLayerImages,
       extractLayerSilhouetteContours,
       hasLayerHighlightCandidates,
+      partitionLayersForHydration,
       patchDirtyHighlightRegions,
+      renderHighlightLayerToImageData,
       resolveLayerImageSmoothing,
     } = helpersMod;
+    const activeSessionMod = await vite.ssrLoadModule('/src/services/storage/ActiveSessionStorage.ts');
+    const snapshotStorageMod = await vite.ssrLoadModule('/src/services/storage/SnapshotStorage.ts');
+    const idbMod = await vite.ssrLoadModule('/src/services/storage/IndexedDbStore.ts');
     const { generatePreviewDataUrl } = exporterMod;
 
     // 6a. Structural sharing in MaskedLayerComposer + WeakMap RLE reuse in CapyCodec
@@ -811,42 +817,48 @@ export async function runEngineCanvasPerfTests(vite) {
     assert.equal(isEmptySnapshotsPayload('[1]'), false);
     assert.equal(isEmptySnapshotsPayload('{"a":1}'), false);
 
+    const withMockLocalStorage = (fn) => {
+      const storeMap = new Map();
+      const prevLsDesc = Object.getOwnPropertyDescriptor(globalThis, 'localStorage');
+      Object.defineProperty(globalThis, 'localStorage', {
+        configurable: true,
+        writable: true,
+        enumerable: true,
+        value: {
+          getItem: (k) => (storeMap.has(k) ? storeMap.get(k) : null),
+          setItem: (k, v) => {
+            storeMap.set(k, String(v));
+          },
+          removeItem: (k) => {
+            storeMap.delete(k);
+          },
+          clear: () => storeMap.clear(),
+          key: (i) => Array.from(storeMap.keys())[i] ?? null,
+          get length() {
+            return storeMap.size;
+          },
+        },
+      });
+      try {
+        return fn();
+      } finally {
+        if (prevLsDesc) {
+          Object.defineProperty(globalThis, 'localStorage', prevLsDesc);
+        } else {
+          delete globalThis.localStorage;
+        }
+      }
+    };
+
     // 6c. PlayerStatsService cache consistency across updates & resetStats
-    const storeMap = new Map();
-    const prevLsDesc = Object.getOwnPropertyDescriptor(globalThis, 'localStorage');
-    Object.defineProperty(globalThis, 'localStorage', {
-      configurable: true,
-      writable: true,
-      enumerable: true,
-      value: {
-        getItem: (k) => (storeMap.has(k) ? storeMap.get(k) : null),
-        setItem: (k, v) => {
-          storeMap.set(k, String(v));
-        },
-        removeItem: (k) => {
-          storeMap.delete(k);
-        },
-        clear: () => storeMap.clear(),
-        key: (i) => Array.from(storeMap.keys())[i] ?? null,
-        get length() {
-          return storeMap.size;
-        },
-      },
-    });
-    try {
+    withMockLocalStorage(() => {
       PlayerStatsService.resetStats();
       assert.deepEqual(PlayerStatsService.loadStats(), DEFAULT_PLAYER_STATS);
       PlayerStatsService.recordRegionsColored(7);
       assert.equal(PlayerStatsService.loadStats().totalRegionsColored, 7);
       PlayerStatsService.resetStats();
       assert.equal(PlayerStatsService.loadStats().totalRegionsColored, 0);
-    } finally {
-      if (prevLsDesc) {
-        Object.defineProperty(globalThis, 'localStorage', prevLsDesc);
-      } else {
-        delete globalThis.localStorage;
-      }
-    }
+    });
 
     // 6d. WeakMap buildUnifiedRegionIndex & computeRegionDragSelection early exit
     const idx1 = buildUnifiedRegionIndex(secondEmbed.puzzle);
@@ -934,6 +946,91 @@ export async function runEngineCanvasPerfTests(vite) {
       base.palette[0]
     );
     assert.deepEqual(dirtyBox, { minX: 0, minY: 0, maxX: 7, maxY: 15 });
+    assert.equal(
+      patchDirtyHighlightRegions(
+        hData,
+        base.width,
+        base.height,
+        base.borderMap,
+        hRegById,
+        new Set(),
+        new Set(),
+        1,
+        null,
+        true,
+        'FULL_REGION',
+        'OVERLAY',
+        0xfffbbf24,
+        base.palette[0]
+      ),
+      null
+    );
+
+    const sharedColorPuzzle = makeGridPuzzle();
+    sharedColorPuzzle.regions[1].colorId = 1;
+    const sharedById = new Map(sharedColorPuzzle.regions.map((r) => [r.id, r]));
+    const sharedHData = new Uint8ClampedArray(sharedColorPuzzle.width * sharedColorPuzzle.height * 4);
+    assert.equal(
+      renderHighlightLayerToImageData(
+        sharedHData,
+        sharedColorPuzzle.width,
+        sharedColorPuzzle.height,
+        sharedColorPuzzle.borderMap,
+        sharedColorPuzzle.regions,
+        new Set(),
+        1,
+        null,
+        true,
+        'FULL_REGION',
+        'OVERLAY',
+        0xfffbbf24,
+        sharedColorPuzzle.palette[0]
+      ),
+      true
+    );
+    assert.equal(sharedHData[0 * 4 + 3], 255);
+    assert.equal(sharedHData[8 * 4 + 3], 255);
+    patchDirtyHighlightRegions(
+      sharedHData,
+      sharedColorPuzzle.width,
+      sharedColorPuzzle.height,
+      sharedColorPuzzle.borderMap,
+      sharedById,
+      new Set([1]),
+      new Set([1]),
+      1,
+      null,
+      true,
+      'FULL_REGION',
+      'OVERLAY',
+      0xfffbbf24,
+      sharedColorPuzzle.palette[0]
+    );
+    assert.equal(sharedHData[0 * 4 + 3], 0, 'Filled dirty region must clear its highlight pixels');
+    assert.equal(
+      sharedHData[8 * 4 + 3],
+      255,
+      'Neighbor highlighted region must keep its highlight pixels intact'
+    );
+    assert.equal(
+      renderHighlightLayerToImageData(
+        new Uint8ClampedArray(sharedColorPuzzle.width * sharedColorPuzzle.height * 4),
+        sharedColorPuzzle.width,
+        sharedColorPuzzle.height,
+        sharedColorPuzzle.borderMap,
+        sharedColorPuzzle.regions,
+        new Set(),
+        1,
+        null,
+        true,
+        'BOUNDARY_ONLY',
+        'OVERLAY',
+        0xfffbbf24,
+        sharedColorPuzzle.palette[0]
+      ),
+      false,
+      'BOUNDARY_ONLY without border pixels must report anyPixel === false'
+    );
 
     // 6f-2. didExistingPaletteSwatchesChange skips pure AI swatch appends but catches edits/removals
     const palBefore = [
@@ -947,6 +1044,59 @@ export async function runEngineCanvasPerfTests(vite) {
     assert.equal(didExistingPaletteSwatchesChange(palBefore, palAppended), false);
     assert.equal(didExistingPaletteSwatchesChange(palBefore, palEdited), true);
     assert.equal(didExistingPaletteSwatchesChange(palBefore, palRemoved), true);
+
+    // 6f-3. >24 nested layer hydration partitioning & visible-pinned eviction
+    {
+      const layers30 = Array.from({ length: 30 }, (_, idx) => ({
+        layerId: `layer_${idx}`,
+        imageBlobKey: `blob_${idx}`,
+        depth: 1,
+        worldBounds:
+          idx < 5
+            ? { x: 0.2 + idx * 0.05, y: 0.2, width: 0.1, height: 0.1 }
+            : { x: 4.0 + idx * 0.2, y: 4.0, width: 0.1, height: 0.1 },
+        width: 4,
+        height: 4,
+        regions: [],
+        regionMap: new Int32Array(16),
+        borderMap: new Uint8Array(16),
+      }));
+      const part = partitionLayersForHydration(
+        layers30,
+        { width: 100, height: 100 },
+        1,
+        { x: 0, y: 0 },
+        200,
+        200
+      );
+      assert.equal(part.visible.length, 5);
+      assert.equal(part.offscreen.length, 25);
+      assert.equal(part.visibleKeys.size, 5);
+
+      const hydratedMap = new Map();
+      const ownedUrlMap = new Map();
+      for (let i = 0; i < layers30.length; i++) {
+        hydratedMap.set(layers30[i].imageBlobKey, { id: i });
+        ownedUrlMap.set(layers30[i].imageBlobKey, `blob:mock_${i}`);
+      }
+      const pinnedCacheMap = new Map([
+        ['layer_10', { layerId: 'layer_10', layerRef: layers30[10], sourceImage: { id: 10 } }],
+      ]);
+      evictExcessHydratedLayerImages(hydratedMap, ownedUrlMap, pinnedCacheMap, part.visibleKeys, 24);
+      assert.equal(hydratedMap.size, 24);
+      for (const vKey of part.visibleKeys) {
+        assert.equal(hydratedMap.has(vKey), true, `Visible key ${vKey} must remain pinned`);
+      }
+      assert.equal(hydratedMap.has('blob_10'), true, 'Active offscreen cache key must outlive cold entries');
+
+      const largeVisible = new Set(layers30.slice(0, 28).map((l) => l.imageBlobKey));
+      const hydrated32 = new Map(layers30.map((l, i) => [l.imageBlobKey, { id: i }]));
+      const owned32 = new Map(layers30.map((l, i) => [l.imageBlobKey, `blob:mock2_${i}`]));
+      evictExcessHydratedLayerImages(hydrated32, owned32, new Map(), largeVisible, 24);
+      assert.equal(hydrated32.size, 28, 'Eviction must spare >24 visible keys to avoid thrashing loops');
+      assert.equal(hydrated32.has('blob_28'), false);
+      assert.equal(hydrated32.has('blob_29'), false);
+    }
 
     // 6g. artworkExporter skips < 0.5px nested layers during preview generation
     let createdCanvases = 0;
@@ -1022,5 +1172,83 @@ export async function runEngineCanvasPerfTests(vite) {
         delete globalThis.document;
       }
     }
+
+    // 6h. ActiveSessionStorage & SnapshotStorage read-cache hardening (normalization, cloning, preview freshness)
+    withMockLocalStorage(() => {
+      idbMod.clearAllPreviewCaches();
+      activeSessionMod.clearActiveState();
+      activeSessionMod.saveActiveState({
+        activeSnapshotId: 'snap-cache-1',
+        activeColorId: 2,
+        filledRegionIds: [1],
+        zoomScale: 0,
+        panOffsetX: 0,
+        panOffsetY: 0,
+        resetEpoch: 3,
+      });
+      const cachedActive = activeSessionMod.loadActiveState();
+      assert.ok(cachedActive);
+      assert.equal('savedAt' in cachedActive, false, 'Cached active state must strip internal savedAt');
+      assert.equal(cachedActive.zoomScale, 1, 'Cached active state must normalize zoomScale <= 0 to 1');
+      assert.equal(cachedActive.resetEpoch, 3);
+      cachedActive.filledRegionIds.push(999);
+      const reloadedActive = activeSessionMod.loadActiveState();
+      assert.deepEqual(reloadedActive?.filledRegionIds, [1]);
+
+      activeSessionMod.saveActiveState({
+        activeSnapshotId: 'snap-cache-1',
+        activeColorId: 2,
+        filledRegionIds: [1, 2],
+        zoomScale: 1,
+        panOffsetX: 0,
+        panOffsetY: 0,
+      });
+      assert.equal(
+        activeSessionMod.loadActiveState()?.resetEpoch,
+        3,
+        'Saving active state without resetEpoch must preserve existing resetEpoch'
+      );
+
+      const origFilled = [1];
+      const origColors = { 1: 2 };
+      snapshotStorageMod.saveSnapshots(
+        [
+          {
+            id: 'snap-cache-1',
+            title: 'Cache Garden (Max Detail (Auto))',
+            timestamp: 100,
+            lastOpened: 100,
+            filledCount: 1,
+            totalCount: 4,
+            filledRegionIds: origFilled,
+            paintedRegionColors: origColors,
+            zoomScale: 1,
+            panOffsetX: 0,
+            panOffsetY: 0,
+            resetEpoch: 3,
+          },
+        ],
+        { immediateBackup: true }
+      );
+      origFilled.push(888);
+      origColors[99] = 5;
+      idbMod.setCachedPreview('snap-cache-1', 'data:image/png;base64,FRESH');
+      const cachedSnaps1 = snapshotStorageMod.loadSnapshots();
+      assert.equal(cachedSnaps1.length, 1);
+      assert.equal(cachedSnaps1[0].title, 'Cache Garden');
+      assert.deepEqual(cachedSnaps1[0].filledRegionIds, [1]);
+      assert.deepEqual(cachedSnaps1[0].paintedRegionColors, { 1: 2 });
+      assert.equal(cachedSnaps1[0].previewDataUrl, 'data:image/png;base64,FRESH');
+
+      cachedSnaps1[0].filledRegionIds.push(777);
+      idbMod.deleteCachedPreview('snap-cache-1');
+      const cachedSnaps2 = snapshotStorageMod.loadSnapshots();
+      assert.deepEqual(cachedSnaps2[0].filledRegionIds, [1]);
+      assert.equal(cachedSnaps2[0].previewDataUrl, undefined);
+
+      activeSessionMod.clearActiveState();
+      snapshotStorageMod.saveSnapshots([], { allowEmptyBackup: true, immediateBackup: true });
+      idbMod.clearAllPreviewCaches();
+    });
   }
 }
