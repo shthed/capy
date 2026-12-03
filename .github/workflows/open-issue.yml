@@ -4,7 +4,7 @@ on:
   workflow_dispatch:
     inputs:
       issue_number:
-        description: 'Optional existing issue number to update or comment on (leave empty to create a new issue)'
+        description: 'Optional existing issue number to update, comment on, or change state (leave empty to create a new issue)'
         required: false
         type: string
         default: ''
@@ -14,9 +14,10 @@ on:
         type: string
         default: ''
       body:
-        description: 'Issue body or comment markdown'
-        required: true
+        description: 'Issue body or comment markdown (required except when updating state on an existing issue)'
+        required: false
         type: string
+        default: ''
       comment_only:
         description: 'If true and issue_number is set, post body as a comment instead of updating the issue body'
         required: false
@@ -34,6 +35,16 @@ on:
         default: ''
       milestone:
         description: 'Optional milestone number or title'
+        required: false
+        type: string
+        default: ''
+      state:
+        description: 'Optional target issue state when issue_number is set (open or closed; leave empty to keep unchanged)'
+        required: false
+        type: string
+        default: ''
+      state_reason:
+        description: 'Optional GitHub state reason when state is set (completed, not_planned, or reopened)'
         required: false
         type: string
         default: ''
@@ -67,6 +78,8 @@ jobs:
           INPUT_COMMENT_ID: ${{ inputs.comment_id }}
           INPUT_LABELS: ${{ inputs.labels }}
           INPUT_MILESTONE: ${{ inputs.milestone }}
+          INPUT_STATE: ${{ inputs.state }}
+          INPUT_STATE_REASON: ${{ inputs.state_reason }}
         with:
           script: |
             const { owner, repo } = context.repo;
@@ -77,8 +90,47 @@ jobs:
             const rawCommentId = String(process.env.INPUT_COMMENT_ID || '').trim();
             const rawLabels = String(process.env.INPUT_LABELS || '').trim();
             const rawMilestone = String(process.env.INPUT_MILESTONE || '').trim();
+            const state = String(process.env.INPUT_STATE || '').trim().toLowerCase();
+            const stateReason = String(process.env.INPUT_STATE_REASON || '').trim().toLowerCase();
 
-            if (!body) {
+            if (state && state !== 'open' && state !== 'closed') {
+              core.setFailed(`Invalid state "${state}". Expected "open" or "closed".`);
+              return;
+            }
+            if (stateReason && !state) {
+              core.setFailed('Input "state_reason" requires "state" ("open" or "closed").');
+              return;
+            }
+            if (
+              state === 'closed' &&
+              stateReason &&
+              stateReason !== 'completed' &&
+              stateReason !== 'not_planned'
+            ) {
+              core.setFailed(
+                `Invalid state_reason "${stateReason}" for state "closed". Expected "completed" or "not_planned".`
+              );
+              return;
+            }
+            if (state === 'open' && stateReason && stateReason !== 'reopened') {
+              core.setFailed(
+                `Invalid state_reason "${stateReason}" for state "open". Expected "reopened".`
+              );
+              return;
+            }
+            if (rawCommentId && state) {
+              core.setFailed('Input "state" cannot be combined with "comment_id".');
+              return;
+            }
+            if (!rawNum && state) {
+              core.setFailed(
+                'Input "state" requires "issue_number" (cannot set state when creating a new issue).'
+              );
+              return;
+            }
+
+            const requiresBody = Boolean(rawCommentId) || !rawNum || commentOnly || !state;
+            if (requiresBody && !body) {
               core.setFailed('Input "body" is required.');
               return;
             }
@@ -154,6 +206,19 @@ jobs:
                 return;
               }
               issueNumber = Number(rawNum);
+              if (state) {
+                const { data: existing } = await github.rest.issues.get({
+                  owner,
+                  repo,
+                  issue_number: issueNumber,
+                });
+                if (existing.pull_request) {
+                  core.setFailed(
+                    `#${issueNumber} is a pull request; open-issue.yml only changes state on issues (use open-pr.yml for PRs).`
+                  );
+                  return;
+                }
+              }
               if (commentOnly) {
                 const { data: comment } = await github.rest.issues.createComment({
                   owner,
@@ -163,10 +228,21 @@ jobs:
                 });
                 issueUrl = comment.html_url;
                 action = 'commented';
+                if (state) {
+                  const stateParams = { owner, repo, issue_number: issueNumber, state };
+                  if (stateReason) stateParams.state_reason = stateReason;
+                  await github.rest.issues.update(stateParams);
+                  action = state === 'closed' ? 'commented-and-closed' : 'commented-and-reopened';
+                }
               } else {
-                const updateParams = { owner, repo, issue_number: issueNumber, body };
+                const updateParams = { owner, repo, issue_number: issueNumber };
+                if (body) updateParams.body = body;
                 if (title) updateParams.title = title;
                 if (milestoneNumber !== undefined) updateParams.milestone = milestoneNumber;
+                if (state) {
+                  updateParams.state = state;
+                  if (stateReason) updateParams.state_reason = stateReason;
+                }
                 const { data: updated } = await github.rest.issues.update(updateParams);
                 if (labels.length > 0) {
                   await github.rest.issues.addLabels({
@@ -177,7 +253,7 @@ jobs:
                   });
                 }
                 issueUrl = updated.html_url;
-                action = 'updated';
+                action = state ? (state === 'closed' ? 'closed' : 'reopened') : 'updated';
               }
             } else {
               if (!title) {
