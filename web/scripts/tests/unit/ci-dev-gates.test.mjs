@@ -1868,7 +1868,7 @@ export async function runCiDevWorkflowTests({ projectRoot, logUnitStart, logUnit
     assert.ok(publishBuildStatusStep, 'Expected Publish Build & Test commit status step in build job');
     assert.equal(
       publishBuildStatusStep.uses,
-      'actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9'
+      'actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3'
     );
     assert.equal(publishBuildStatusStep?.env?.HEAD_SHA, '${{ needs.prepare.outputs.head_sha }}');
     assert.equal(typeof publishBuildStatusStep.if, 'string');
