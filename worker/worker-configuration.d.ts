@@ -106,6 +106,10 @@ declare class Request {
   readonly method: string;
   readonly headers: Headers;
   readonly body: ReadableStream<Uint8Array> | null;
+  readonly cf?: {
+    readonly country?: string;
+    readonly colo?: string;
+  };
   constructor(input: string | Request, init?: RequestInit);
   text(): Promise<string>;
   json<T = unknown>(): Promise<T>;
@@ -198,6 +202,16 @@ declare module 'cloudflare:workers' {
   }
 }
 
+interface AnalyticsEngineDataPoint {
+  blobs?: Array<string | ArrayBuffer | null>;
+  doubles?: number[];
+  indexes?: Array<string | ArrayBuffer | null>;
+}
+
+interface AnalyticsEngineDataset {
+  writeDataPoint(event?: AnalyticsEngineDataPoint): void;
+}
+
 interface RateLimitBinding {
   limit(options: { key: string }): Promise<{ success: boolean }>;
 }
@@ -209,6 +223,8 @@ interface Env {
   ALLOW_LOCALHOST_ORIGINS?: string;
   API_RATE_LIMITER?: RateLimitBinding;
   FEEDBACK_RATE_LIMITER?: RateLimitBinding;
+  ANALYTICS_RATE_LIMITER?: RateLimitBinding;
+  GAME_ANALYTICS?: AnalyticsEngineDataset;
   CAPYBOOP_FEEDBACK_TOKEN?: string;
   CAPYBOOP_FEEDBACK_REPO?: string;
 }

@@ -23,6 +23,7 @@ import {
 import { DEFAULT_SETTINGS, StorageService } from '../services/StorageService';
 import { compressImageForStorage } from '../services/storage/ImageCompression';
 import { reportSwallowed } from '../services/telemetry';
+import { trackGameEvent } from '../services/GameAnalyticsService';
 import { NativeBridge } from '../services/NativeBridge';
 import { PlayerLifetimeStats, PlayerStatsService } from '../services/PlayerStatsService';
 import { GenerationCancelledError, PuzzleWorkerService } from '../services/PuzzleWorkerService';
@@ -1104,16 +1105,22 @@ export function useSnapshotLibrary(params: UseSnapshotLibraryParams) {
       const reader = new FileReader();
       reader.onerror = () => {
         console.warn('Failed to read selected image file');
+        trackGameEvent('photo_import', { contextPrimary: 'error', contextSecondary: 'read' });
       };
       reader.onload = (event) => {
         const img = new Image();
         img.onerror = () => {
           console.warn('Failed to decode selected image file');
+          trackGameEvent('photo_import', { contextPrimary: 'error', contextSecondary: 'decode' });
         };
         img.onload = () => {
           const title = file.name.replace(/\.[^/.]+$/, '');
           markTutorialActionTried('create_gallery');
           triggerFeatureOffer('photo_upload');
+          trackGameEvent('photo_import', {
+            contextPrimary: 'ok',
+            contextSecondary: settings.generatorConfig.preset ?? 'medium',
+          });
           void loadArtworkFromImage(
             img,
             title,

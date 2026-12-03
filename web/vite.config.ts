@@ -91,6 +91,7 @@ export function buildMetaCspPolicy(htmlContent: string): string {
     ...scriptHashes,
     'https://accounts.google.com/gsi/client',
     'https://js.puter.com/v2/',
+    'https://static.cloudflareinsights.com/beacon.min.js',
   ];
   return [
     "default-src 'self'",

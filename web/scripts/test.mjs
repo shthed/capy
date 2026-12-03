@@ -41,6 +41,7 @@ import { runCoopSessionHookTests } from './coop-session-hook.test.mjs';
 import { runCloudSyncControllerHookTests } from './cloud-sync-controller-hook.test.mjs';
 import { runTutorialSnapshotHooksTests } from './tutorial-snapshot-hooks.test.mjs';
 import { runFocusTrapTests } from './focus-trap.test.mjs';
+import { runAnalyticsWorkerTests } from './tests/unit/analytics-worker.test.mjs';
 
 import { E2E_SUITES, runBrowserBasicsSuite } from './tests/e2e/runner.mjs';
 
@@ -176,6 +177,7 @@ async function runCodecAndEngineTests() {
     await runProviderDomainHardeningTests(vite);
     await runSettingsDecompositionTests(vite);
     await runWorkerCoopSecurityTests(vite);
+    await runAnalyticsWorkerTests(vite);
     await runEngineCanvasPerfTests(vite);
     await runRegionSegmenterGoldenTests(vite);
     await runAppHooksQuickwinTests(vite);

@@ -15,6 +15,7 @@ import { PlayerLifetimeStats, PlayerStatsService } from './services/PlayerStatsS
 import { PuzzleWorkerService } from './services/PuzzleWorkerService';
 import { useCloudSyncController } from './hooks/useCloudSyncController';
 import { CoopLoadSampleFn, useCoopSession } from './hooks/useCoopSession';
+import { useGameAnalytics } from './hooks/useGameAnalytics';
 import { useInfiniteZoomController } from './hooks/useInfiniteZoomController';
 import { useIsomorphicLayoutEffect, useLatest } from './hooks/useLatest';
 import { usePaintController } from './hooks/usePaintController';
@@ -815,6 +816,19 @@ export const App: React.FC = () => {
   const filledCount = filledRegionIds.size;
   const progressPercentage = computeProgressPercentage(filledCount, totalCount);
   const isCompleted = totalCount > 0 && filledCount >= totalCount;
+
+  useGameAnalytics({
+    enabled: settings.anonymousAnalyticsEnabled !== false,
+    activeSnapshotId,
+    activeSave,
+    puzzle,
+    totalCount,
+    isCompleted,
+    isFreeColorMode,
+    coopRoomCode,
+    isCoopSessionActive,
+    coopParticipantCount: coopParticipants.length,
+  });
   const {
     activeModel: activeInfiniteZoomModel,
     automatedProviderLabel: activeAutomatedProviderLabel,

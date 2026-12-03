@@ -160,17 +160,32 @@
         <em>Menu &rarr; Create</em>.</li>
     </ul>
 
-    <h2>6. 100% Ad-Free &amp; Zero Tracking SDKs</h2>
+    <h2>6. 100% Ad-Free &amp; Privacy-First Anonymous Analytics</h2>
     <p>
-      Capy Paint is 100% ad-free across Web and Android, with zero third-party advertising or
-      behavioral tracking SDKs bundled. Gameplay, custom photo segmentation, and local saves run
-      completely on-device without forced telemetry or ads.
+      Capy Paint is 100% ad-free across Web and Android, with zero third-party advertising networks,
+      zero behavioral tracking SDKs, and zero analytics cookies. To understand page performance and
+      which puzzles or features work reliably, Capy Paint uses two strictly cookie-less,
+      Cloudflare-hosted measurement layers:
     </p>
+    <ul>
+      <li><strong>Cloudflare Web Analytics (Real User Monitoring):</strong> Measures aggregate web
+        page loads, country/device breakdowns, and Core Web Vitals (LCP, INP, CLS) without cookies
+        or cross-site tracking.</li>
+      <li><strong>Optional Anonymous Gameplay Metrics (<code>POST /api/analytics</code>):</strong>
+        Sends batched, non-personal event counts (such as session start/end, gallery puzzle starts
+        and completions, feature adoption, and sanitized error categories) with an ephemeral
+        in-memory per-tab session token that is never saved to disk or linked across visits. Custom
+        photo filenames, personal images, AI prompts, room codes, display names, and emails are
+        never sent. Metrics are automatically disabled when your browser sends
+        <em>Do Not Track</em> or <em>Global Privacy Control</em>, and you can opt out at any time
+        under <em>Settings &rarr; Privacy &amp; Analytics &rarr; Anonymous Usage Analytics</em>.</li>
+    </ul>
 
     <h2>7. Google Play Data Safety &amp; Account Summary</h2>
     <ul>
       <li><strong>Personal Photos &amp; Media:</strong> Processed 100% on-device; stored locally by default and backed up only to your own private BYOC cloud folder (Google Drive <code>appDataFolder</code>, Microsoft OneDrive, Apple iCloud / WebDAV, or Play Games Saved Games) if you opt in to Cloud Sync.</li>
       <li><strong>Optional Infinite Zoom AI Artwork:</strong> Strictly user-initiated; on Android, templates leave your device only when you manually share them to your chosen AI app (Gemini, ChatGPT, or Grok) or explicitly configure your own device-local API key / OpenRouter OAuth connection to call your chosen provider directly over encrypted HTTPS (<code>generativelanguage.googleapis.com</code>, <code>openrouter.ai</code>, <code>api.openai.com</code>, or <code>api.x.ai</code>). Puter.js is never included on Android, and Capy Paint never receives or stores your keys or artwork.</li>
+      <li><strong>Optional Anonymous Gameplay &amp; Diagnostic Metrics:</strong> Ephemeral, cookie-less gameplay interaction counts and error category diagnostics sent over encrypted HTTPS to <code>capypaint.com/api/analytics</code>; not linked to any user identity, not shared with third parties, and opt-out capable under <em>Settings &rarr; Privacy &amp; Analytics</em>.</li>
       <li><strong>Optional In-Game Feedback:</strong> Voluntary, user-initiated text submissions sent anonymously over encrypted HTTPS along with app version and platform only; not linked to any personal identity.</li>
       <li><strong>Account Profile &amp; Game Progress:</strong> Stored locally by default; synced via encrypted HTTPS only when you explicitly connect an optional cloud provider.</li>
       <li><strong>Account &amp; Data Deletion:</strong> You can play without an account, sign out at any time, and delete local saves from <em>Settings &rarr; Saves</em> or revoke app access from your cloud provider's account settings.</li>
