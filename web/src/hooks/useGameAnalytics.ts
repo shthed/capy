@@ -113,13 +113,6 @@ export function useGameAnalytics({
       return;
     }
 
-    if (prev.unloaded) {
-      prev.unloaded = false;
-      prev.lastFilledCount = filledCount;
-      prev.wasCompleted = isCompleted;
-      return;
-    }
-
     if (filledCount > prev.lastFilledCount) {
       const delta = filledCount - prev.lastFilledCount;
       accumulateGameCounter('paint_activity', source, puzzleSlug, delta, {
