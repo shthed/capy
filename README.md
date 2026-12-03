@@ -69,7 +69,7 @@
 - **Tap Shape**: In **Auto-Select Color (Easy)** (default), selects and fills the tapped shape's color automatically; in **Precise (Standard)**, fills shapes matching your active swatch; in **Free Color Mode**, paints with any selected color.
 - **Drag Canvas**: Pans smoothly across the artwork.
 - **Double-Tap and Drag**: One-finger zoom—drag down to zoom in, drag up to zoom out (reversible and adjustable in **Settings**).
-- **Pinch / Mouse Wheel**: Zoom smoothly between `0.5x` and `12x` (with optional snap stops in **Settings**).
+- **Pinch / Mouse Wheel**: Zoom smoothly between `0.5x` and `12x` (up to `256x` when nested Infinite Zoom layers exist, with optional snap stops in **Settings**).
 - **Paint Mode (Brush Button)**: Toggles continuous drag-to-paint mode.
 - **Active Swatch Second Tap**: Finds and centers the next unpainted shape for your current color.
 - **Undo / Redo (`Ctrl+Z` / `Cmd+Z`, `Ctrl+Y` / `Cmd+Shift+Z`)**: Enabled by default in all modes (configurable in **Settings**).

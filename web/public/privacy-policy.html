@@ -12,7 +12,7 @@
   <meta name="robots" content="index, follow" />
   <meta
     name="description"
-    content="Read the Capy Paint Privacy Policy: 100% ad-free, on-device photo puzzle processing, optional Bring-Your-Own-Cloud save sync, and zero tracking SDKs."
+    content="Read the Capy Paint Privacy Policy: 100% ad-free, on-device photo puzzle processing, optional Bring-Your-Own-Cloud save sync, and zero ad-tracking SDKs."
   />
   <link rel="icon" type="image/webp" href="assets/capybara.webp" />
   <link rel="icon" type="image/png" sizes="192x192" href="assets/icon-192.png" />
@@ -21,7 +21,7 @@
   <meta property="og:title" content="Privacy Policy — Capy Paint" />
   <meta
     property="og:description"
-    content="Read the Capy Paint Privacy Policy: 100% ad-free, on-device photo puzzle processing, optional Bring-Your-Own-Cloud save sync, and zero tracking SDKs."
+    content="Read the Capy Paint Privacy Policy: 100% ad-free, on-device photo puzzle processing, optional Bring-Your-Own-Cloud save sync, and zero ad-tracking SDKs."
   />
   <meta property="og:url" content="https://capypaint.com/privacy-policy" />
   <style>
@@ -175,7 +175,8 @@
         Sends non-personal event counts (such as session start/end, gallery puzzle starts and
         completions, feature adoption, and sanitized error categories) to our first-party Cloudflare
         Worker (<code>POST /api/analytics</code>, using an ephemeral in-memory per-tab session token
-        never saved to disk) and, when configured, lazily forwards the same non-personal events to
+        never saved to disk) and, on Web builds when configured (suppressed inside the Android app),
+        lazily forwards the same non-personal events to
         <strong>Google Analytics 4</strong> in strict cookieless <em>Consent Mode v2</em>
         (<code>analytics_storage</code>, <code>ad_storage</code>, <code>ad_user_data</code>, and
         <code>ad_personalization</code> all denied; IP anonymization enabled; zero

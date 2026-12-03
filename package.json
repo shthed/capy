@@ -2,10 +2,15 @@
   "name": "capy-paint-monorepo",
   "private": true,
   "scripts": {
+    "dev": "npm --prefix web run dev",
     "build": "npm --prefix web ci && npm --prefix web run build",
+    "lint": "npm --prefix web run lint",
+    "test": "npm --prefix web test",
+    "test:unit": "npm --prefix web run test:unit",
+    "test:sanity": "npm --prefix web run test:sanity",
+    "test:e2e": "npm --prefix web run test:e2e",
     "deploy": "wrangler deploy",
-    "deploy:dry-run": "wrangler deploy --dry-run",
-    "test:sanity": "npm --prefix web run test:sanity"
+    "deploy:dry-run": "wrangler deploy --dry-run"
   },
   "devDependencies": {
     "wrangler": "^4.160.1"
