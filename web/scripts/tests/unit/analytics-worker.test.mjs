@@ -278,6 +278,92 @@ export async function runAnalyticsWorkerTests(vite) {
     clientMod.configureGameAnalytics({ enabled: false });
     assert.equal(clientMod.getQueuedAnalyticsEventsForTest().length, 0);
     assert.equal(clientMod.trackGameEvent('tutorial_complete', {}, prodRuntime), false);
+
+    // visibilitychange(hidden) followed immediately by pagehide must emit only one session_end
+    const prevWin = globalThis.window;
+    const prevDoc = globalThis.document;
+    const prevNav = globalThis.navigator;
+    const prevFetch = globalThis.fetch;
+    try {
+      clientMod.resetGameAnalyticsForTest();
+      const docListeners = new Map();
+      const winListeners = new Map();
+      const beaconCount = { calls: 0 };
+      const mockDoc = {
+        visibilityState: 'visible',
+        addEventListener(ev, fn) {
+          docListeners.set(ev, fn);
+        },
+        removeEventListener(ev) {
+          docListeners.delete(ev);
+        },
+      };
+      const mockWin = {
+        location: { hostname: 'capypaint.com' },
+        innerWidth: 1280,
+        innerHeight: 720,
+        addEventListener(ev, fn) {
+          winListeners.set(ev, fn);
+        },
+        removeEventListener(ev) {
+          winListeners.delete(ev);
+        },
+      };
+      const mockNav = {
+        webdriver: false,
+        doNotTrack: null,
+        globalPrivacyControl: false,
+        onLine: true,
+        sendBeacon() {
+          beaconCount.calls += 1;
+          return true;
+        },
+      };
+      globalThis.window = mockWin;
+      globalThis.document = mockDoc;
+      Object.defineProperty(globalThis, 'navigator', {
+        value: mockNav,
+        configurable: true,
+        writable: true,
+      });
+      globalThis.fetch = async () => new Response(null, { status: 204 });
+
+      clientMod.configureGameAnalytics({ enabled: true });
+      clientMod.startGameAnalyticsSession();
+      mockDoc.visibilityState = 'hidden';
+      docListeners.get('visibilitychange')?.();
+      winListeners.get('pagehide')?.();
+      assert.equal(
+        beaconCount.calls,
+        1,
+        'visibilitychange(hidden) + pagehide must emit only one session_end beacon'
+      );
+
+      // Returning visible and hiding again emits a second session_end
+      mockDoc.visibilityState = 'visible';
+      docListeners.get('visibilitychange')?.();
+      mockDoc.visibilityState = 'hidden';
+      docListeners.get('visibilitychange')?.();
+      assert.equal(
+        beaconCount.calls,
+        2,
+        'Returning visible and hiding again should emit a new session_end beacon'
+      );
+    } finally {
+      clientMod.resetGameAnalyticsForTest();
+      if (prevWin === undefined) delete globalThis.window;
+      else globalThis.window = prevWin;
+      if (prevDoc === undefined) delete globalThis.document;
+      else globalThis.document = prevDoc;
+      if (prevNav !== undefined) {
+        Object.defineProperty(globalThis, 'navigator', {
+          value: prevNav,
+          configurable: true,
+          writable: true,
+        });
+      }
+      globalThis.fetch = prevFetch;
+    }
   } finally {
     clientMod.resetGameAnalyticsForTest();
   }
