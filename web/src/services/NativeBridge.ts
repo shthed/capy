@@ -1330,8 +1330,12 @@ export class NativeBridgeService {
       // Fall through to clipboard copy if user dismissed or Web Share unavailable
     }
     if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
-      await navigator.clipboard.writeText(safeUrl);
-      return 'copied';
+      try {
+        await navigator.clipboard.writeText(safeUrl);
+        return 'copied';
+      } catch {
+        // Fall through to Web Share fallback when clipboard write fails or lacks focus
+      }
     }
     if (typeof navigator !== 'undefined' && navigator.share) {
       try {
