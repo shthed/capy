@@ -1,4 +1,13 @@
-### 3.3.1 - 2026-12-02 (Production, Beta)
+### 3.4.0 - 2026-12-03 (Production, Beta)
+
+- [#739](../../pull/739) Fix cookieless analytics session and WebView guards, align CSP rules, harden Worker origin/413 checks, split MaskedLayerComposer to fix Vite chunk warnings, and make Windows tests portable
+- [#744](../../pull/744) Harden canvas rAF/2D context safety and scoped error boundaries, clear Co-op undo/redo/hint on epoch advance, detect Free-Color recolors and mid-flight sign-out in cloud sync, guard file export/share errors, clear Play Games cache on sign-out, and add the GCS Maven mirror
+- [#730](../../pull/730) Add privacy-first, cookie-less Cloudflare Web Analytics (RUM) CSP support and optional anonymous gameplay metrics with a Settings opt-out toggle
+- [#743](../../pull/743) Configure the default cookieless Google Analytics 4 tag (`G-PB9QNQCD7Q`) for production builds while preserving `VITE_GA_MEASUREMENT_ID` overrides and `off`/`none` disable tokens
+- [#750](../../pull/750) Update Play Store listing and Privacy Policy disclosures, add root lint and test forwarding scripts, retire legacy EPIC-N sanity enforcement, and align Web, Android, Puzzle, Cloud, and Testing documentation
+- [#733](../../pull/733) Add optional cookieless Google Analytics 4 (Consent Mode v2) forwarding and anonymous menu and paint activity monitoring governed by the Settings opt-out toggle
+
+### 3.3.1 - 2026-12-02
 
 - [#719](../../pull/719) Update Android Gradle Plugin from 9.5.2 to 9.5.3 in the Android build catalog *(Est. ~0.5h by hand / ~3m AI)*
 - [#720](../../pull/720) Update web build and icon dependencies including Vite 8.4.0, lucide-react 1.83.0, oxlint 1.95.0, and TypeScript Node/React type definitions *(Est. ~1h by hand / ~5m AI)*
