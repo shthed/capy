@@ -66,6 +66,7 @@ jobs:
       has_e2e_changes: ${{ steps.target.outputs.has_e2e_changes }}
       e2e_mode: ${{ steps.target.outputs.e2e_mode }}
       checkout_ref: ${{ steps.target.outputs.checkout_ref }}
+      head_sha: ${{ steps.target.outputs.head_sha }}
     steps:
       - name: Determine deployment target
         id: target
@@ -202,7 +203,9 @@ jobs:
             let baseRef = context.payload?.pull_request?.base?.ref || '';
             let prHeadRepoFullName = context.payload?.pull_request?.head?.repo?.full_name || '';
             let prHeadSha = context.payload?.pull_request?.head?.sha;
-            if (isPullRequest && prNumber) {
+            const isDispatchedMainSync =
+              context.eventName === 'workflow_dispatch' && branch === 'sync/beta-from-main';
+            if ((isPullRequest || isDispatchedMainSync) && prNumber) {
               try {
                 const { data: prDetails } = await github.rest.pulls.get({
                   owner: context.repo.owner,
@@ -230,11 +233,11 @@ jobs:
             }
             const checkoutRef = isPullRequest
               ? (prMergeable === false ? (prHeadSha || context.sha) : (context.sha || prHeadSha))
-              : (branchInput || context.sha);
+              : (isDispatchedMainSync && prHeadSha ? prHeadSha : (branchInput || context.sha));
 
             let isMainSync = false;
             if (
-              isPullRequest &&
+              (isPullRequest || isDispatchedMainSync) &&
               prNumber &&
               !isDocsOnlyPr &&
               branch === 'sync/beta-from-main' &&
@@ -426,6 +429,9 @@ jobs:
             core.setOutput('has_e2e_changes', hasE2eChanges ? 'true' : 'false');
             core.setOutput('e2e_mode', e2eMode);
             core.setOutput('checkout_ref', checkoutRef);
+            const verifiedHeadSha =
+              typeof prHeadSha === 'string' && /^[0-9a-f]{40}$/i.test(prHeadSha) ? prHeadSha : '';
+            core.setOutput('head_sha', verifiedHeadSha);
 
             core.summary.addRaw(summaryLines.join('\n')).write();
 
@@ -437,6 +443,7 @@ jobs:
     timeout-minutes: 10
     permissions:
       contents: read
+      statuses: write
     steps:
       - name: Check out source
         if: needs.prepare.outputs.skip != 'true' || needs.prepare.outputs.is_docs_only == 'true' || needs.prepare.outputs.is_main_sync == 'true'
@@ -500,6 +507,35 @@ jobs:
           path: web/dist
           include-hidden-files: true
           retention-days: 1
+
+      - name: Publish Build & Test commit status for dispatched beta sync PR
+        if: >-
+          success() &&
+          github.event_name == 'workflow_dispatch' &&
+          needs.prepare.outputs.branch == 'sync/beta-from-main' &&
+          needs.prepare.outputs.pr != '' &&
+          needs.prepare.outputs.head_sha != '' &&
+          needs.prepare.outputs.head_sha == needs.prepare.outputs.checkout_ref
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9
+        env:
+          HEAD_SHA: ${{ needs.prepare.outputs.head_sha }}
+        with:
+          script: |
+            const targetSha = (process.env.HEAD_SHA || '').trim();
+            if (!/^[0-9a-f]{40}$/i.test(targetSha)) {
+              core.setFailed(`Invalid HEAD_SHA for Build & Test status: "${targetSha}"`);
+              return;
+            }
+            const runUrl = `${context.serverUrl}/${context.repo.owner}/${context.repo.repo}/actions/runs/${context.runId}`;
+            await github.rest.repos.createCommitStatus({
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              sha: targetSha,
+              context: 'Build & Test',
+              state: 'success',
+              description: 'Build & Test passed for sync/beta-from-main PR',
+              target_url: runUrl,
+            });
 
   android_build:
     name: Android APK
