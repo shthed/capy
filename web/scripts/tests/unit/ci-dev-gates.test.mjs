@@ -1104,14 +1104,57 @@ export async function runCiDevWorkflowTests({ projectRoot, logUnitStart, logUnit
     assert.equal(openInvalidStateFail.failed[0].includes('Invalid "state"'), true);
     assert.equal(openInvalidStateFail.calls.listPrs.length, 0);
 
-    // open-issue.yml: deduped labels, paginated milestone lookup, and non-destructive addLabels on update
+    // open-issue.yml: input schema, deduped labels, paginated milestone lookup, addLabels, and state transitions
+    const openIssueWorkflowRaw = fs.readFileSync(
+      path.resolve(projectRoot, '../.github/workflows/open-issue.yml'),
+      'utf8'
+    );
+    const openIssueInputsMatch = openIssueWorkflowRaw.match(/inputs:\r?\n([\s\S]*?)\r?\npermissions:/);
+    assert.ok(openIssueInputsMatch, 'open-issue.yml must declare workflow_dispatch inputs');
+    const openIssueInputNames = [...openIssueInputsMatch[1].matchAll(/^ {6}([a-z_]+):$/gm)].map(
+      (match) => match[1]
+    );
+    assert.deepEqual(openIssueInputNames, [
+      'issue_number',
+      'title',
+      'body',
+      'comment_only',
+      'comment_id',
+      'labels',
+      'milestone',
+      'state',
+      'state_reason',
+    ]);
+    assert.ok(
+      openIssueInputNames.length <= 10,
+      'open-issue.yml must stay within GitHub Actions 10-input workflow_dispatch limit'
+    );
+    assert.match(
+      openIssueInputsMatch[1],
+      /body:\r?\n[\s\S]*?required:\s*false\r?\n[\s\S]*?default:\s*''/,
+      'open-issue.yml body input must be optional with empty default for state-only transitions'
+    );
+    assert.match(
+      openIssueInputsMatch[1],
+      /state:\r?\n[\s\S]*?required:\s*false\r?\n[\s\S]*?default:\s*''/,
+      'open-issue.yml state input must default to empty so updates preserve existing state'
+    );
+    assert.match(
+      openIssueInputsMatch[1],
+      /state_reason:\r?\n[\s\S]*?required:\s*false\r?\n[\s\S]*?default:\s*''/,
+      'open-issue.yml state_reason input must default to empty'
+    );
+
     const runOpenIssueScript = new AsyncFunction(
       'context',
       'github',
       'core',
       extractWorkflowScript('.github/workflows/open-issue.yml')
     );
-    const runOpenIssueCase = async (envInputs, { milestonePages = [milestonesFixture] } = {}) => {
+    const runOpenIssueCase = async (
+      envInputs,
+      { milestonePages = [milestonesFixture], isPr = false } = {}
+    ) => {
       const prevEnv = {
         INPUT_ISSUE_NUMBER: process.env.INPUT_ISSUE_NUMBER,
         INPUT_TITLE: process.env.INPUT_TITLE,
@@ -1120,6 +1163,8 @@ export async function runCiDevWorkflowTests({ projectRoot, logUnitStart, logUnit
         INPUT_COMMENT_ID: process.env.INPUT_COMMENT_ID,
         INPUT_LABELS: process.env.INPUT_LABELS,
         INPUT_MILESTONE: process.env.INPUT_MILESTONE,
+        INPUT_STATE: process.env.INPUT_STATE,
+        INPUT_STATE_REASON: process.env.INPUT_STATE_REASON,
       };
       for (const key of Object.keys(prevEnv)) {
         delete process.env[key];
@@ -1127,12 +1172,14 @@ export async function runCiDevWorkflowTests({ projectRoot, logUnitStart, logUnit
       Object.assign(process.env, envInputs);
 
       const calls = {
+        getIssue: [],
         createIssue: [],
         updateIssue: [],
         addLabels: [],
         createComment: [],
         updateComment: [],
         paginateMilestones: 0,
+        order: [],
       };
       const outputs = {};
       const failed = [];
@@ -1156,11 +1203,18 @@ export async function runCiDevWorkflowTests({ projectRoot, logUnitStart, logUnit
         rest: {
           issues: {
             listMilestones: async () => ({ data: milestonePages[0] || [] }),
+            get: async (params) => {
+              calls.order.push('get');
+              calls.getIssue.push(params);
+              return { data: isPr ? { pull_request: {} } : {} };
+            },
             create: async (params) => {
+              calls.order.push('create');
               calls.createIssue.push(params);
               return { data: { number: 750, html_url: 'https://github.com/shthed/capy/issues/750' } };
             },
             update: async (params) => {
+              calls.order.push('update');
               calls.updateIssue.push(params);
               return {
                 data: {
@@ -1170,16 +1224,19 @@ export async function runCiDevWorkflowTests({ projectRoot, logUnitStart, logUnit
               };
             },
             addLabels: async (params) => {
+              calls.order.push('addLabels');
               calls.addLabels.push(params);
               return { data: [] };
             },
             createComment: async (params) => {
+              calls.order.push('createComment');
               calls.createComment.push(params);
               return {
                 data: { html_url: `https://github.com/shthed/capy/issues/${params.issue_number}#issuecomment-1` },
               };
             },
             updateComment: async (params) => {
+              calls.order.push('updateComment');
               calls.updateComment.push(params);
               return { data: { html_url: 'https://github.com/shthed/capy/issues/750#issuecomment-2' } };
             },
@@ -1231,6 +1288,150 @@ export async function runCiDevWorkflowTests({ projectRoot, logUnitStart, logUnit
       issue_number: 750,
       labels: ['ci', 'enhancement'],
     });
+
+    // open-issue.yml: state transitions (close/reopen, body preservation, atomic comment+state)
+    const issueCloseOnlyRes = await runOpenIssueCase({
+      INPUT_ISSUE_NUMBER: '746',
+      INPUT_STATE: 'closed',
+      INPUT_STATE_REASON: 'completed',
+    });
+    assert.deepEqual(issueCloseOnlyRes.failed, []);
+    assert.equal(issueCloseOnlyRes.outputs.action, 'closed');
+    assert.deepEqual(issueCloseOnlyRes.calls.order, ['get', 'update']);
+    assert.deepEqual(issueCloseOnlyRes.calls.updateIssue[0], {
+      owner: 'shthed',
+      repo: 'capy',
+      issue_number: 746,
+      state: 'closed',
+      state_reason: 'completed',
+    });
+
+    const issueBodyAndCloseRes = await runOpenIssueCase({
+      INPUT_ISSUE_NUMBER: '746',
+      INPUT_BODY: 'Final audit summary',
+      INPUT_STATE: 'closed',
+      INPUT_STATE_REASON: 'not_planned',
+    });
+    assert.deepEqual(issueBodyAndCloseRes.failed, []);
+    assert.equal(issueBodyAndCloseRes.outputs.action, 'closed');
+    assert.deepEqual(issueBodyAndCloseRes.calls.updateIssue[0], {
+      owner: 'shthed',
+      repo: 'capy',
+      issue_number: 746,
+      body: 'Final audit summary',
+      state: 'closed',
+      state_reason: 'not_planned',
+    });
+
+    const issueCommentAndCloseRes = await runOpenIssueCase({
+      INPUT_ISSUE_NUMBER: '746',
+      INPUT_COMMENT_ONLY: 'true',
+      INPUT_BODY: 'All items landed and verified.',
+      INPUT_STATE: 'closed',
+      INPUT_STATE_REASON: 'completed',
+    });
+    assert.deepEqual(issueCommentAndCloseRes.failed, []);
+    assert.equal(issueCommentAndCloseRes.outputs.action, 'commented-and-closed');
+    assert.deepEqual(issueCommentAndCloseRes.calls.order, ['get', 'createComment', 'update']);
+    assert.deepEqual(issueCommentAndCloseRes.calls.updateIssue[0], {
+      owner: 'shthed',
+      repo: 'capy',
+      issue_number: 746,
+      state: 'closed',
+      state_reason: 'completed',
+    });
+
+    const issueReopenOnlyRes = await runOpenIssueCase({
+      INPUT_ISSUE_NUMBER: '746',
+      INPUT_STATE: 'open',
+      INPUT_STATE_REASON: 'reopened',
+    });
+    assert.deepEqual(issueReopenOnlyRes.failed, []);
+    assert.equal(issueReopenOnlyRes.outputs.action, 'reopened');
+    assert.deepEqual(issueReopenOnlyRes.calls.updateIssue[0], {
+      owner: 'shthed',
+      repo: 'capy',
+      issue_number: 746,
+      state: 'open',
+      state_reason: 'reopened',
+    });
+
+    const issueCommentAndReopenRes = await runOpenIssueCase({
+      INPUT_ISSUE_NUMBER: '746',
+      INPUT_COMMENT_ONLY: 'true',
+      INPUT_BODY: 'Reopening for follow-up verification.',
+      INPUT_STATE: 'open',
+      INPUT_STATE_REASON: 'reopened',
+    });
+    assert.deepEqual(issueCommentAndReopenRes.failed, []);
+    assert.equal(issueCommentAndReopenRes.outputs.action, 'commented-and-reopened');
+    assert.deepEqual(issueCommentAndReopenRes.calls.order, ['get', 'createComment', 'update']);
+
+    // open-issue.yml: PR-safety guard (body edits without state allowed; state transitions rejected)
+    const mergedPrBodyEditRes = await runOpenIssueCase(
+      { INPUT_ISSUE_NUMBER: '745', INPUT_BODY: 'Corrected link in PR body' },
+      { isPr: true }
+    );
+    assert.deepEqual(mergedPrBodyEditRes.failed, []);
+    assert.equal(mergedPrBodyEditRes.outputs.action, 'updated');
+    assert.deepEqual(mergedPrBodyEditRes.calls.order, ['update']);
+
+    for (const prState of ['closed', 'open']) {
+      const prStateRejectRes = await runOpenIssueCase(
+        { INPUT_ISSUE_NUMBER: '745', INPUT_STATE: prState },
+        { isPr: true }
+      );
+      assert.equal(prStateRejectRes.failed.length, 1);
+      assert.match(prStateRejectRes.failed[0], /pull request/i);
+      assert.deepEqual(prStateRejectRes.calls.order, ['get']);
+    }
+
+    // open-issue.yml: invalid input & cross-ref validation guards fail fast with zero API calls
+    const forbiddenMirrorUrl = 'https://github.com/' + 'capyboop/paint/issues/3';
+    for (const [label, env, expectedRe] of [
+      ['invalid state', { INPUT_ISSUE_NUMBER: '746', INPUT_STATE: 'merged' }, /Invalid state/],
+      [
+        'state_reason without state',
+        { INPUT_ISSUE_NUMBER: '746', INPUT_BODY: 'x', INPUT_STATE_REASON: 'completed' },
+        /requires "state"/,
+      ],
+      [
+        'closed with reopened reason',
+        { INPUT_ISSUE_NUMBER: '746', INPUT_STATE: 'closed', INPUT_STATE_REASON: 'reopened' },
+        /Invalid state_reason/,
+      ],
+      [
+        'open with completed reason',
+        { INPUT_ISSUE_NUMBER: '746', INPUT_STATE: 'open', INPUT_STATE_REASON: 'completed' },
+        /Invalid state_reason/,
+      ],
+      [
+        'comment_id combined with state',
+        { INPUT_ISSUE_NUMBER: '746', INPUT_COMMENT_ID: '123', INPUT_BODY: 'x', INPUT_STATE: 'closed' },
+        /comment_id/,
+      ],
+      [
+        'create issue with state',
+        { INPUT_TITLE: 'Audit', INPUT_BODY: 'Summary', INPUT_STATE: 'closed' },
+        /requires "issue_number"/,
+      ],
+      [
+        'comment_only close missing body',
+        { INPUT_ISSUE_NUMBER: '746', INPUT_COMMENT_ONLY: 'true', INPUT_STATE: 'closed' },
+        /"body" is required/,
+      ],
+      ['update without state missing body', { INPUT_ISSUE_NUMBER: '746' }, /"body" is required/],
+      [
+        'forbidden mirror cross-reference',
+        { INPUT_ISSUE_NUMBER: '746', INPUT_BODY: `See ${forbiddenMirrorUrl}` },
+        /Forbidden public mirror cross-reference/,
+      ],
+    ]) {
+      const invalidRes = await runOpenIssueCase(env);
+      assert.equal(invalidRes.failed.length, 1, `Expected 1 failure for ${label}`);
+      assert.match(invalidRes.failed[0], expectedRe, `Unexpected error for ${label}`);
+      assert.deepEqual(invalidRes.calls.order, [], `Expected 0 API calls for ${label}`);
+    }
     logUnitPass('open-pr.yml branch normalization, close mode, open-issue.yml & validation verified.');
 
     logUnitStart('Testing deploy-branch.yml routing, docs fast-path & publish-capyboop.yml clean sync...');
