@@ -1288,6 +1288,7 @@ export const App: React.FC = () => {
           uiScale={settings.uiScale}
           isFreeColorMode={isFreeColorMode}
           showCustomColorButton={viewProps.showCustomColorButton}
+          displayNumberMap={displayNumberMap}
           onColorSelected={handlePaletteColorSelected}
           onSyncActiveColor={handleSyncActiveColor}
           onColorHintRequested={handlePaletteColorHintRequested}

@@ -43,6 +43,7 @@ import {
   computeHighlightOverlayAlpha,
   computeLayerTexelRatio,
   disposeLayerCanvasCache,
+  drawCroppedCanvasImage,
   DrawPuzzleLayersParams,
   drawPuzzleBackdropIfOpaque,
   drawPuzzleCompositeLayers,
@@ -51,6 +52,7 @@ import {
   extractLayerSilhouetteContours,
   FocusBoundsRequest,
   getNextZoomStop,
+  hasLayerHighlightCandidates,
   hasOverlappingDeeperVisibleLayer,
   isReadyCanvasImageSource,
   isZoomOutDemotedCenterLayer,
@@ -61,6 +63,9 @@ import {
   lookupLayerImageFromMap,
   MAX_LIVE_LAYER_CACHES,
   MIN_LAYER_RENDER_SCREEN_PX,
+  patchDirtyHighlightRegions,
+  releaseLayerHighlightBuffers,
+  releaseLayerSelectionBuffers,
   renderHighlightLayerToImageData,
   renderSelectionOverlayToImageData,
   resolveAnyUnifiedRegionAtPoint,
@@ -116,6 +121,27 @@ const LAYER_SMOOTHING_SCRATCH: LayerSmoothingConfig = {
 const FOCUS_GLIDE_DURATION_MS = 420;
 const FOCUS_EPSILON_SCALE = 0.005;
 const FOCUS_EPSILON_OFFSET_PX = 0.75;
+const MAX_HYDRATED_LAYER_IMAGES = 24;
+const WHEEL_SETTLE_DELAY_MS = 120;
+const MAX_LABEL_FONT_CACHE_ENTRIES = 512;
+const LABEL_FONT_NORMAL_CACHE = new Map<number, string>();
+const LABEL_FONT_HINT_CACHE = new Map<number, string>();
+
+function getCachedLabelFont(screenFontPx: number, isHinted: boolean): string {
+  const quantized = Math.max(2, Math.round(screenFontPx * 2) / 2);
+  const cache = isHinted ? LABEL_FONT_HINT_CACHE : LABEL_FONT_NORMAL_CACHE;
+  let cached = cache.get(quantized);
+  if (cached) return cached;
+  if (cache.size >= MAX_LABEL_FONT_CACHE_ENTRIES) {
+    const oldestKey = cache.keys().next().value;
+    if (oldestKey !== undefined) cache.delete(oldestKey);
+  }
+  cached = isHinted
+    ? `700 ${quantized}px "Inter", -apple-system, sans-serif`
+    : `600 ${quantized}px "Inter", -apple-system, sans-serif`;
+  cache.set(quantized, cached);
+  return cached;
+}
 
 function hasUsableFocusBounds(
   b: FocusBoundsRequest['bounds'] | null | undefined
@@ -741,6 +767,9 @@ export const PuzzleCanvas: React.FC<PuzzleCanvasProps> = React.memo(({
     () => (puzzle ? buildUnifiedRegionIndex(puzzle) : null),
     [puzzle]
   );
+  const hasUnfilledRegionsRemaining = unifiedIndex
+    ? filledRegionIds.size < unifiedIndex.totalCount
+    : false;
   const rootRegionById = useMemo<Map<number, Region>>(() => {
     if (!puzzle) return EMPTY_REGION_MAP;
     const map = new Map<number, Region>();
@@ -788,9 +817,23 @@ export const PuzzleCanvas: React.FC<PuzzleCanvasProps> = React.memo(({
   // Multi-layer GPU canvas caches, LRU frame counter, overlay version counters, & async hydration state
   const layerCachesRef = useRef<Map<string, LayerCanvasCache>>(new Map());
   const dirtyLayerIdsRef = useRef<Set<string>>(new Set());
+  const layerPaintVersionMapRef = useRef<Map<string, number>>(new Map());
   const renderFrameCounterRef = useRef<number>(0);
   const highlightVersionRef = useRef<number>(0);
+  const highlightConfigVersionRef = useRef<number>(0);
+  const highlightMetaRef = useRef<{
+    puzzle: PuzzleData | null;
+    activeColorId: number;
+    hintRegionId: number | null;
+    highlightMatching: boolean;
+    highlightStyle: RegionHighlightStyle;
+    hintFillStyle: HintFillStyle;
+    hintColorArgb: number;
+    filledSnapshot: Set<number>;
+  } | null>(null);
   const selectionVersionRef = useRef<number>(0);
+  const isGestureActiveRef = useRef<boolean>(false);
+  const wheelSettleTimerRef = useRef<number | null>(null);
   const hydratedLayerImagesRef = useRef<Map<string, HTMLImageElement>>(new Map());
   const ownedLayerObjectUrlsRef = useRef<Map<string, string>>(new Map());
   const loadingLayerKeysRef = useRef<Set<string>>(new Set());
@@ -1169,9 +1212,22 @@ export const PuzzleCanvas: React.FC<PuzzleCanvasProps> = React.memo(({
     if (momentumAnimIdRef.current !== null) {
       cancelAnimationFrame(momentumAnimIdRef.current);
       momentumAnimIdRef.current = null;
+      isGestureActiveRef.current = false;
     }
     stopFocusCamera(false, true);
   }, [stopFocusCamera]);
+
+  const finishGestureTransform = useCallback(
+    (redrawIfActive: boolean = true) => {
+      const wasActive = isGestureActiveRef.current;
+      isGestureActiveRef.current = false;
+      commitTransformState(true);
+      if (redrawIfActive && wasActive) {
+        scheduleCanvasRedraw();
+      }
+    },
+    [commitTransformState, scheduleCanvasRedraw]
+  );
 
   const cancelFocusAnimation = useCallback(
     (commitCurrent: boolean = false) => {
@@ -1953,6 +2009,7 @@ export const PuzzleCanvas: React.FC<PuzzleCanvasProps> = React.memo(({
   useEffect(() => {
     if (!puzzle) {
       disposeAllLayerCaches(layerCachesRef.current);
+      layerPaintVersionMapRef.current.clear();
       failedLayerKeysRef.current.clear();
       if (baseCanvasRef.current) {
         baseCanvasRef.current.width = 0;
@@ -1968,7 +2025,8 @@ export const PuzzleCanvas: React.FC<PuzzleCanvasProps> = React.memo(({
 
     const { width, height, palette, regionMap, borderMap } = puzzle;
     const isDetailMode = regionColorMode === 'DETAIL';
-    const isNewPuzzle = lastBasePuzzleRef.current !== puzzle;
+    const prevPuzzle = lastBasePuzzleRef.current;
+    const isNewPuzzle = prevPuzzle !== puzzle;
 
     const needsFullRebuild =
       isNewPuzzle ||
@@ -1988,13 +2046,37 @@ export const PuzzleCanvas: React.FC<PuzzleCanvasProps> = React.memo(({
       paletteByIdRef.current = palMap;
 
       if (isNewPuzzle) {
-        disposeAllLayerCaches(layerCachesRef.current);
+        reconcileLayerCachesForPuzzleTransition(
+          layerCachesRef.current,
+          layerPaintVersionMapRef.current,
+          puzzle,
+          prevPuzzle,
+          regionColorMode,
+          isFreeColorMode
+        );
+        syncRetainedLayerCachesForPaintDiff(
+          layerCachesRef.current,
+          dirtyLayerIdsRef.current,
+          layerPaintVersionMapRef.current,
+          paintedCacheRef.current,
+          prevColorsRef.current,
+          filledRegionIds,
+          paintedRegionColors,
+          isDetailMode,
+          isFreeColorMode,
+          puzzle,
+          palMap
+        );
         failedLayerKeysRef.current.clear();
         highlightVersionRef.current += 1;
+        highlightConfigVersionRef.current += 1;
         selectionVersionRef.current += 1;
       } else {
         for (const cache of layerCachesRef.current.values()) {
           cache.lastMode = null;
+          if (!isDetailMode) {
+            cache.sourcePixels = null;
+          }
         }
       }
 
@@ -2060,6 +2142,7 @@ export const PuzzleCanvas: React.FC<PuzzleCanvasProps> = React.memo(({
       worldRegionByIdRef.current,
       layerCachesRef.current,
       dirtyLayerIdsRef.current,
+      layerPaintVersionMapRef.current,
       paintedCacheRef.current,
       prevColorsRef.current,
       filledRegionIds,
@@ -2072,14 +2155,25 @@ export const PuzzleCanvas: React.FC<PuzzleCanvasProps> = React.memo(({
     lastBaseFreeColorRef.current = isFreeColorMode;
   }, [puzzle, sourceImage, regionColorMode, filledRegionIds, paintedRegionColors, isFreeColorMode, writeRegionToImageData]);
 
-  // 2. Update Offscreen Highlight Layer (Only rebuilt when activeColorId/hintRegionId/style changes)
+  // 2. Update Offscreen Highlight Layer (Dirty-rect patch on region fills; lazy alloc when candidates exist)
   useEffect(() => {
     highlightVersionRef.current += 1;
-    if (
-      !puzzle ||
-      (highlightStyle !== 'FULL_REGION' && highlightStyle !== 'BOUNDARY_ONLY') ||
-      (!highlightMatching && hintRegionId === null)
-    ) {
+    const prevMeta = highlightMetaRef.current;
+    const configChanged = !doesHighlightConfigMatch(
+      prevMeta,
+      puzzle,
+      activeColorId,
+      hintRegionId,
+      highlightMatching,
+      highlightStyle,
+      hintFillStyle,
+      hintColorArgb
+    );
+    if (configChanged) {
+      highlightConfigVersionRef.current += 1;
+    }
+
+    const releaseRootHighlights = () => {
       hasHighlightPixelsRef.current = false;
       if (highlightCanvasRef.current) {
         highlightCanvasRef.current.width = 0;
@@ -2087,10 +2181,83 @@ export const PuzzleCanvas: React.FC<PuzzleCanvasProps> = React.memo(({
         highlightCanvasRef.current = null;
       }
       highlightImageDataRef.current = null;
+    };
+
+    const nextMetaBase = {
+      puzzle,
+      activeColorId,
+      hintRegionId,
+      highlightMatching,
+      highlightStyle,
+      hintFillStyle,
+      hintColorArgb,
+    };
+
+    if (
+      !puzzle ||
+      (highlightStyle !== 'FULL_REGION' && highlightStyle !== 'BOUNDARY_ONLY') ||
+      (!highlightMatching && hintRegionId === null)
+    ) {
+      releaseRootHighlights();
+      highlightMetaRef.current = null;
+      return;
+    }
+
+    recordNestedDirtyHighlights(
+      prevMeta && !configChanged ? prevMeta.filledSnapshot : null,
+      filledRegionIds,
+      worldRegionByIdRef.current,
+      layerCachesRef.current
+    );
+
+    const hasRootCandidates = hasLayerHighlightCandidates(
+      puzzle.regions,
+      filledRegionIds,
+      activeColorId,
+      hintRegionId,
+      highlightMatching
+    );
+    if (!hasRootCandidates) {
+      releaseRootHighlights();
+      highlightMetaRef.current = { ...nextMetaBase, filledSnapshot: new Set(filledRegionIds) };
       return;
     }
 
     const { width, height, borderMap } = puzzle;
+    const activePal = puzzle.palette.find((c) => c.id === activeColorId);
+    const patchCtx = canPatchRootHighlightCanvas(
+      configChanged,
+      prevMeta,
+      highlightCanvasRef.current,
+      highlightImageDataRef.current,
+      width,
+      height
+    )
+      ? highlightCanvasRef.current!.getContext('2d')
+      : null;
+
+    if (patchCtx && prevMeta && highlightImageDataRef.current) {
+      hasHighlightPixelsRef.current = patchRootHighlightDelta(
+        patchCtx,
+        highlightImageDataRef.current,
+        width,
+        height,
+        borderMap,
+        rootRegionByIdRef.current,
+        prevMeta.filledSnapshot,
+        filledRegionIds,
+        activeColorId,
+        hintRegionId,
+        highlightMatching,
+        highlightStyle,
+        hintFillStyle,
+        hintColorArgb,
+        activePal
+      );
+      highlightMetaRef.current = { ...nextMetaBase, filledSnapshot: new Set(filledRegionIds) };
+      return;
+    }
+
     if (!highlightCanvasRef.current) {
       highlightCanvasRef.current = document.createElement('canvas');
     }
@@ -2113,7 +2280,6 @@ export const PuzzleCanvas: React.FC<PuzzleCanvasProps> = React.memo(({
       imgData.data.fill(0);
     }
 
-    const activePal = puzzle.palette.find((c) => c.id === activeColorId);
     const anyPixel = renderHighlightLayerToImageData(
       imgData.data,
       width,
@@ -2134,6 +2300,7 @@ export const PuzzleCanvas: React.FC<PuzzleCanvasProps> = React.memo(({
       hCtx.putImageData(imgData, 0, 0);
     }
     hasHighlightPixelsRef.current = anyPixel;
+    highlightMetaRef.current = { ...nextMetaBase, filledSnapshot: new Set(filledRegionIds) };
   }, [
     puzzle,
     activeColorId,
@@ -2226,8 +2393,8 @@ export const PuzzleCanvas: React.FC<PuzzleCanvasProps> = React.memo(({
       }
       selectionImageDataRef.current = null;
       for (const cache of layerCachesRef.current.values()) {
-        if (cache.hasSelectionPixels) {
-          cache.hasSelectionPixels = false;
+        if (cache.selectionCanvas || cache.hasSelectionPixels) {
+          releaseLayerSelectionBuffers(cache);
           hadAny = true;
         }
       }
@@ -2301,7 +2468,8 @@ export const PuzzleCanvas: React.FC<PuzzleCanvasProps> = React.memo(({
     const activeKeys = collectActiveLayerImageKeys(puzzle?.nestedLayers);
     purgeStaleOwnedLayerUrls(ownedUrls, hydratedImages, loadingKeys, failedKeys, activeKeys);
 
-    if (syncMaterializedLayerSourceImages(layerCachesRef.current, layerImages, hydratedImages)) {
+    const isDetailMode = regionColorMode === 'DETAIL';
+    if (syncMaterializedLayerSourceImages(layerCachesRef.current, layerImages, hydratedImages, undefined, isDetailMode)) {
       scheduleCanvasRedraw();
     }
 
@@ -2311,8 +2479,15 @@ export const PuzzleCanvas: React.FC<PuzzleCanvasProps> = React.memo(({
     }
 
     const myGen = hydrationGenRef.current;
-    for (let i = 0; i < layers.length; i++) {
-      const layer = layers[i];
+    const prioritizedLayers = orderLayersForHydration(
+      layers,
+      puzzle,
+      scale,
+      offset,
+      containerRef.current
+    );
+    for (let i = 0; i < prioritizedLayers.length; i++) {
+      const layer = prioritizedLayers[i];
       const key = layer?.imageBlobKey;
       if (!key || !activeKeys.has(key)) continue;
       if (lookupLayerImageFromMap(layerImages, key, layer.layerId)) continue;
@@ -2328,10 +2503,11 @@ export const PuzzleCanvas: React.FC<PuzzleCanvasProps> = React.memo(({
         failedKeys,
         layerCachesRef,
         layerImagesPropRef,
+        isDetailMode,
         scheduleCanvasRedraw
       );
     }
-  }, [puzzle, layerImages, scheduleCanvasRedraw]);
+  }, [puzzle, layerImages, regionColorMode, scale, offset, scheduleCanvasRedraw]);
 
   // Pan to center hinted region (world coordinates across root and all nested layers)
   useEffect(() => {
@@ -2720,25 +2896,20 @@ export const PuzzleCanvas: React.FC<PuzzleCanvasProps> = React.memo(({
         new Set<string>()
       );
       const isFreeColor = Boolean(isFreeColorMode || puzzle.isFreeColor);
-
-      for (const entry of worldRegionByIdRef.current.values()) {
-        const isFilled = filledRegionIds.has(entry.region.id);
-        if (isFilled && (!isFreeColor || prominentLayerIds.size === 0)) continue;
-        if (
-          entry.worldMaxX >= visLeft &&
-          entry.worldMinX <= visRight &&
-          entry.worldMaxY >= visTop &&
-          entry.worldMinY <= visBottom
-        ) {
-          if (!isFilled) {
-            colorSet.add(entry.region.colorId);
-            regionSet.add(entry.region.id);
-          }
-          if (entry.layerId !== null && prominentLayerIds.has(entry.layerId)) {
-            nestedColorSet.add(entry.region.colorId);
-          }
-        }
-      }
+      collectVisiblePaletteAndRegionIds(
+        puzzle,
+        sortedNestedLayersDescRef.current,
+        filledRegionIds,
+        isFreeColor,
+        prominentLayerIds,
+        visLeft,
+        visTop,
+        visRight,
+        visBottom,
+        colorSet,
+        regionSet,
+        nestedColorSet
+      );
 
       // Never hide or deprioritize active colour, even if no regions of it are on screen
       if (activeColorId) {
@@ -2846,6 +3017,15 @@ export const PuzzleCanvas: React.FC<PuzzleCanvasProps> = React.memo(({
       const artScreenY = curOffset.y + baseOffsetY;
       const artScreenW = puzzle.width * effScale;
       const artScreenH = puzzle.height * effScale;
+      const skipBackdropShadow =
+        artScreenX + artScreenW < -36 ||
+        artScreenX > w + 36 ||
+        artScreenY + artScreenH < -36 ||
+        artScreenY > h + 36 ||
+        (artScreenX <= 0 &&
+          artScreenY <= 0 &&
+          artScreenX + artScreenW >= w &&
+          artScreenY + artScreenH >= h);
 
       drawPuzzleBackdropIfOpaque(
         ctx,
@@ -2853,11 +3033,12 @@ export const PuzzleCanvas: React.FC<PuzzleCanvasProps> = React.memo(({
         artScreenX,
         artScreenY,
         artScreenW,
-        artScreenH
+        artScreenH,
+        skipBackdropShadow
       );
 
       ctx.save();
-      ctx.translate(curOffset.x + baseOffsetX, curOffset.y + baseOffsetY);
+      ctx.translate(artScreenX, artScreenY);
       ctx.scale(effScale, effScale);
 
       const visLeft = (-curOffset.x - baseOffsetX) / effScale;
@@ -2891,6 +3072,10 @@ export const PuzzleCanvas: React.FC<PuzzleCanvasProps> = React.memo(({
           ? maskedPreviewCanvasRef.current
           : null;
       layerParams.selectionCanvas = selectionCanvasRef.current;
+      layerParams.visLeft = visLeft;
+      layerParams.visTop = visTop;
+      layerParams.visRight = visRight;
+      layerParams.visBottom = visBottom;
       const sortedNestedLayers = sortedNestedLayersAscRef.current;
       const visibleNestedLayers = collectVisibleNestedLayers(
         puzzle,
@@ -2902,6 +3087,7 @@ export const PuzzleCanvas: React.FC<PuzzleCanvasProps> = React.memo(({
         effScale,
         visibleNestedLayersScratchRef.current
       );
+      const isGestureActive = isGestureActiveRef.current;
       const rootTexelRatio = Math.max(
         computeLayerTexelRatio(puzzle.width, puzzle.width, effScale, effDpr),
         computeLayerTexelRatio(puzzle.height, puzzle.height, effScale, effDpr)
@@ -2910,7 +3096,8 @@ export const PuzzleCanvas: React.FC<PuzzleCanvasProps> = React.memo(({
         rootTexelRatio,
         false,
         visibleNestedLayers.length > 0,
-        LAYER_SMOOTHING_SCRATCH
+        LAYER_SMOOTHING_SCRATCH,
+        isGestureActive
       );
       layerParams.imageSmoothingEnabled = rootSmoothing.imageSmoothingEnabled;
       layerParams.imageSmoothingQuality = rootSmoothing.imageSmoothingQuality;
@@ -2928,6 +3115,7 @@ export const PuzzleCanvas: React.FC<PuzzleCanvasProps> = React.memo(({
           puzzle,
           visibleNestedLayers,
           layerCachesRef.current,
+          layerPaintVersionMapRef.current,
           paletteByIdRef.current,
           layerImagesPropRef.current,
           hydratedLayerImagesRef.current,
@@ -2951,48 +3139,16 @@ export const PuzzleCanvas: React.FC<PuzzleCanvasProps> = React.memo(({
           hintIntensity,
           currentPulseAlpha,
           highlightVersionRef.current,
+          highlightConfigVersionRef.current,
           selectionVersionRef.current,
           effScale,
           effDpr,
-          currentFrame
-        );
-      }
-
-      // 3. Draw Visible Number Labels & Centroid Glows (suppress active-color highlight & hints in Region Selection Mode)
-      const drawLabelsNow = isEffectivePreview
-        ? showRegionLabels && showPreviewLabels
-        : isFreeColorMode
-        ? false
-        : showRegionLabels;
-      const effectiveHighlightMatching = isRegionSelectionMode ? false : highlightMatching;
-      const effectiveHintRegionId = isRegionSelectionMode ? null : hintRegionId;
-
-      if (drawLabelsNow || effectiveHighlightMatching || effectiveHintRegionId !== null) {
-        renderLabels(
-          ctx,
-          puzzle,
-          sortedNestedLayers,
-          worldRegionByIdRef.current,
-          filledRegionIds,
-          activeColorId,
-          effectiveHintRegionId,
-          displayNumberMap,
-          drawLabelsNow,
-          effectiveHighlightMatching,
-          highlightStyle,
-          hintColorArgb,
-          hintIntensity,
-          currentPulseAlpha,
-          Boolean(animateHint && !reducedMotion),
-          effScale,
-          labelScale,
-          minLabelSize,
-          maxLabelSize,
+          currentFrame,
           visLeft,
           visTop,
           visRight,
           visBottom,
-          isEffectivePreview
+          isGestureActive
         );
       }
 
@@ -3063,6 +3219,49 @@ export const PuzzleCanvas: React.FC<PuzzleCanvasProps> = React.memo(({
       }
 
       ctx.restore(); // Transform restore
+
+      // 3. Draw Visible Screen-Space Number Labels & Centroid Glows (eliminates 256x fractional font churn)
+      const drawLabelsNow = isEffectivePreview
+        ? showRegionLabels && showPreviewLabels
+        : isFreeColorMode
+        ? false
+        : showRegionLabels;
+      const effectiveHighlightMatching = isRegionSelectionMode ? false : highlightMatching;
+      const effectiveHintRegionId = isRegionSelectionMode ? null : hintRegionId;
+
+      if (drawLabelsNow || effectiveHighlightMatching || effectiveHintRegionId !== null) {
+        renderLabels(
+          ctx,
+          puzzle,
+          sortedNestedLayers,
+          worldRegionByIdRef.current,
+          filledRegionIds,
+          activeColorId,
+          effectiveHintRegionId,
+          displayNumberMap,
+          drawLabelsNow,
+          effectiveHighlightMatching,
+          highlightStyle,
+          hintColorArgb,
+          hintIntensity,
+          currentPulseAlpha,
+          Boolean(animateHint && !reducedMotion),
+          effScale,
+          artScreenX,
+          artScreenY,
+          w,
+          h,
+          labelScale,
+          minLabelSize,
+          maxLabelSize,
+          visLeft,
+          visTop,
+          visRight,
+          visBottom,
+          isEffectivePreview
+        );
+      }
+
       ctx.restore(); // DPR scale restore
     },
     [
@@ -3144,7 +3343,7 @@ export const PuzzleCanvas: React.FC<PuzzleCanvasProps> = React.memo(({
         }
         onViewExtentChangedRef.current?.(scaleRef.current, clamped.x, clamped.y, w, h);
       }
-      drawCompositeFrame(pulseAlphaRef.current);
+      drawCompositeFrameRef.current(pulseAlphaRef.current);
     };
 
     const observer =
@@ -3186,7 +3385,7 @@ export const PuzzleCanvas: React.FC<PuzzleCanvasProps> = React.memo(({
       currentDprCleanup?.();
       currentDprCleanup = null;
     };
-  }, [puzzle, drawCompositeFrame, refreshCanvasRect, cancelFocusAnimation, stopFocusCamera]);
+  }, [puzzle, refreshCanvasRect, cancelFocusAnimation, stopFocusCamera]);
 
   // Release offscreen canvas backing buffers and owned layer image URLs cleanly on unmount
   useEffect(() => {
@@ -3195,8 +3394,10 @@ export const PuzzleCanvas: React.FC<PuzzleCanvasProps> = React.memo(({
     const loadingKeys = loadingLayerKeysRef.current;
     const failedKeys = failedLayerKeysRef.current;
     const layerCaches = layerCachesRef.current;
+    const layerPaintVersions = layerPaintVersionMapRef.current;
     return () => {
       disposeAllLayerCaches(layerCaches);
+      layerPaintVersions.clear();
       hydrationGenRef.current += 1;
       for (const objUrl of ownedUrls.values()) {
         revokeOwnedObjectUrl(objUrl);
@@ -3228,6 +3429,11 @@ export const PuzzleCanvas: React.FC<PuzzleCanvasProps> = React.memo(({
       hasTransparentMaskRef.current = false;
       canvasRectRef.current = null;
       sourcePixelsRef.current = null;
+      isGestureActiveRef.current = false;
+      if (wheelSettleTimerRef.current !== null) {
+        window.clearTimeout(wheelSettleTimerRef.current);
+        wheelSettleTimerRef.current = null;
+      }
       if (tapDotRafIdRef.current !== null && typeof cancelAnimationFrame === 'function') {
         cancelAnimationFrame(tapDotRafIdRef.current);
         tapDotRafIdRef.current = null;
@@ -3246,7 +3452,7 @@ export const PuzzleCanvas: React.FC<PuzzleCanvasProps> = React.memo(({
     let rippleRafId = 0;
     const stepRipples = (now: number) => {
       rippleRafId = 0;
-      drawCompositeFrame(pulseAlphaRef.current);
+      drawCompositeFrameRef.current(pulseAlphaRef.current);
       if (coopRippleBuffer.hasActiveRipples(now)) {
         rippleRafId = requestAnimationFrame(stepRipples);
       }
@@ -3260,7 +3466,7 @@ export const PuzzleCanvas: React.FC<PuzzleCanvasProps> = React.memo(({
       coopRippleBuffer.setWakeCallback(null);
       if (rippleRafId !== 0) cancelAnimationFrame(rippleRafId);
     };
-  }, [coopRippleBuffer, drawCompositeFrame]);
+  }, [coopRippleBuffer]);
 
   // Direct-to-canvas hint pulse rAF loop (zero React state updates; pauses completely when idle/completed or under reducedMotion)
   useEffect(() => {
@@ -3273,12 +3479,12 @@ export const PuzzleCanvas: React.FC<PuzzleCanvasProps> = React.memo(({
         (!isFreeColorMode &&
           highlightMatching &&
           highlightStyle !== 'NUMBER_ONLY' &&
-          filledRegionIds.size < unifiedTotalCountRef.current));
+          hasUnfilledRegionsRemaining));
 
     if (!animateHint || reducedMotion || !hasActivePulseTarget) {
       const steadyAlpha = reducedMotion ? 0.95 : 0.7;
       pulseAlphaRef.current = steadyAlpha;
-      drawCompositeFrame(steadyAlpha);
+      drawCompositeFrameRef.current(steadyAlpha);
       return;
     }
 
@@ -3297,7 +3503,7 @@ export const PuzzleCanvas: React.FC<PuzzleCanvasProps> = React.memo(({
         const t = (Math.sin(elapsed / 250) + 1) / 2;
         const nextAlpha = 0.35 + t * 0.6;
         pulseAlphaRef.current = nextAlpha;
-        drawCompositeFrame(nextAlpha);
+        drawCompositeFrameRef.current(nextAlpha);
       }
       animId = requestAnimationFrame(loop);
     };
@@ -3345,8 +3551,7 @@ export const PuzzleCanvas: React.FC<PuzzleCanvasProps> = React.memo(({
     isFreeColorMode,
     highlightMatching,
     highlightStyle,
-    filledRegionIds.size,
-    drawCompositeFrame,
+    hasUnfilledRegionsRemaining,
   ]);
 
   // Pointer event handlers for touch/mouse
@@ -3496,8 +3701,8 @@ export const PuzzleCanvas: React.FC<PuzzleCanvasProps> = React.memo(({
         if (clamped.x !== offsetRef.current.x || clamped.y !== offsetRef.current.y) {
           offsetRef.current.x = clamped.x;
           offsetRef.current.y = clamped.y;
+          isGestureActiveRef.current = true;
           scheduleCanvasRedraw();
-          commitTransformState(false);
         }
         return;
       }
@@ -3553,8 +3758,8 @@ export const PuzzleCanvas: React.FC<PuzzleCanvasProps> = React.memo(({
           scaleRef.current = newScale;
           offsetRef.current.x = clamped.x;
           offsetRef.current.y = clamped.y;
+          isGestureActiveRef.current = true;
           scheduleCanvasRedraw();
-          commitTransformState(false);
         }
 
         lastPointerPosRef.current.x = e.clientX;
@@ -3635,8 +3840,8 @@ export const PuzzleCanvas: React.FC<PuzzleCanvasProps> = React.memo(({
       if (clamped.x !== offsetRef.current.x || clamped.y !== offsetRef.current.y) {
         offsetRef.current.x = clamped.x;
         offsetRef.current.y = clamped.y;
+        isGestureActiveRef.current = true;
         scheduleCanvasRedraw();
-        commitTransformState(false);
       }
     }
   };
@@ -3680,7 +3885,7 @@ export const PuzzleCanvas: React.FC<PuzzleCanvasProps> = React.memo(({
       isDraggingRef.current = false;
       isRightClickRef.current = false;
       lastTapUpTimeRef.current = 0; // Consume double-tap gesture
-      commitTransformState(true);
+      finishGestureTransform();
       return;
     }
 
@@ -3693,7 +3898,7 @@ export const PuzzleCanvas: React.FC<PuzzleCanvasProps> = React.memo(({
         wasPinchingRef.current = false;
         isPinchPanningRef.current = false;
       }
-      commitTransformState(true);
+      finishGestureTransform();
       return;
     }
 
@@ -3709,14 +3914,14 @@ export const PuzzleCanvas: React.FC<PuzzleCanvasProps> = React.memo(({
 
     if (wasRightClick || touchStartDistRef.current !== null) {
       paintedInGestureRef.current = false;
-      commitTransformState(true);
+      finishGestureTransform();
       return;
     }
 
     // Trigger smooth pan momentum if dragged sufficiently
     if (totalDragDistanceRef.current >= 12) {
       paintedInGestureRef.current = false;
-      commitTransformState(true);
+      let startedMomentum = false;
       if (panMomentum && !reducedMotionRef.current && (!isPaintMode || isPreviewMode || wasPinchPan)) {
         const count = pointerRingCountRef.current;
         if (count >= 2) {
@@ -3747,6 +3952,8 @@ export const PuzzleCanvas: React.FC<PuzzleCanvasProps> = React.memo(({
                 vy = (vy / initialSpeed) * maxSpeed;
               }
 
+              startedMomentum = true;
+              isGestureActiveRef.current = true;
               let lastTime = performance.now();
               const stepMomentum = (nowTime: number) => {
                 const frameDt = Math.min(32, nowTime - lastTime);
@@ -3758,7 +3965,11 @@ export const PuzzleCanvas: React.FC<PuzzleCanvasProps> = React.memo(({
 
                 const curOffset = offsetRef.current;
                 const container = containerRef.current;
-                if (!container || !puzzle) return;
+                if (!container || !puzzle) {
+                  momentumAnimIdRef.current = null;
+                  finishGestureTransform();
+                  return;
+                }
                 const w = container.clientWidth;
                 const h = container.clientHeight;
 
@@ -3783,11 +3994,11 @@ export const PuzzleCanvas: React.FC<PuzzleCanvasProps> = React.memo(({
                 scheduleCanvasRedraw();
 
                 if (Math.hypot(vx, vy) > 0.02) {
-                  commitTransformState(false);
+                  isGestureActiveRef.current = true;
                   momentumAnimIdRef.current = requestAnimationFrame(stepMomentum);
                 } else {
                   momentumAnimIdRef.current = null;
-                  commitTransformState(true);
+                  finishGestureTransform();
                 }
               };
 
@@ -3795,6 +4006,9 @@ export const PuzzleCanvas: React.FC<PuzzleCanvasProps> = React.memo(({
             }
           }
         }
+      }
+      if (!startedMomentum) {
+        finishGestureTransform();
       }
       return;
     }
@@ -3904,7 +4118,7 @@ export const PuzzleCanvas: React.FC<PuzzleCanvasProps> = React.memo(({
     if (touchPointerCountRef.current === 0) {
       wasPinchingRef.current = false;
     }
-    commitTransformState(true);
+    finishGestureTransform();
   };
 
   // Wheel zoom around cursor (attached natively with { passive: false } so preventDefault works cleanly)
@@ -3930,7 +4144,7 @@ export const PuzzleCanvas: React.FC<PuzzleCanvasProps> = React.memo(({
     const rect = refreshCanvasRect();
     if (!rect) {
       if (hadFocusAnim) {
-        commitTransformState(true);
+        finishGestureTransform();
         onViewExtentChangedRef.current?.(currentScale, currentOffset.x, currentOffset.y, w, h);
       }
       return;
@@ -3966,12 +4180,19 @@ export const PuzzleCanvas: React.FC<PuzzleCanvasProps> = React.memo(({
       scaleRef.current = newScale;
       offsetRef.current.x = clamped.x;
       offsetRef.current.y = clamped.y;
+      isGestureActiveRef.current = true;
       scheduleCanvasRedraw();
-      commitTransformState(true);
+      if (wheelSettleTimerRef.current !== null) {
+        window.clearTimeout(wheelSettleTimerRef.current);
+      }
+      wheelSettleTimerRef.current = window.setTimeout(() => {
+        wheelSettleTimerRef.current = null;
+        finishGestureTransform(true);
+      }, WHEEL_SETTLE_DELAY_MS);
       onViewportGestureRef.current?.();
       onPuzzleInteractionRef.current?.();
     } else if (hadFocusAnim) {
-      commitTransformState(true);
+      finishGestureTransform();
       onViewExtentChangedRef.current?.(currentScale, currentOffset.x, currentOffset.y, w, h);
     }
   };
@@ -3984,6 +4205,10 @@ export const PuzzleCanvas: React.FC<PuzzleCanvasProps> = React.memo(({
     canvas.addEventListener('wheel', onNativeWheel, { passive: false });
     return () => {
       canvas.removeEventListener('wheel', onNativeWheel);
+      if (wheelSettleTimerRef.current !== null) {
+        window.clearTimeout(wheelSettleTimerRef.current);
+        wheelSettleTimerRef.current = null;
+      }
     };
   }, []);
 
@@ -4085,8 +4310,8 @@ export const PuzzleCanvas: React.FC<PuzzleCanvasProps> = React.memo(({
         scaleRef.current = newScale;
         offsetRef.current.x = clamped.x;
         offsetRef.current.y = clamped.y;
+        isGestureActiveRef.current = true;
         scheduleCanvasRedraw();
-        commitTransformState(false);
       }
     }
   };
@@ -4113,7 +4338,7 @@ export const PuzzleCanvas: React.FC<PuzzleCanvasProps> = React.memo(({
       isDraggingRef.current = false;
       isPinchPanningRef.current = false;
       wasPinchingRef.current = false;
-      commitTransformState(true);
+      finishGestureTransform();
     }
   };
 
@@ -4149,6 +4374,470 @@ function revokeOwnedObjectUrl(objUrl: string): void {
   if (typeof URL !== 'undefined' && typeof URL.revokeObjectURL === 'function') {
     URL.revokeObjectURL(objUrl);
   }
+}
+
+function doesHighlightConfigMatch(
+  prevMeta: {
+    puzzle: PuzzleData | null;
+    activeColorId: number;
+    hintRegionId: number | null;
+    highlightMatching: boolean;
+    highlightStyle: RegionHighlightStyle;
+    hintFillStyle: HintFillStyle;
+    hintColorArgb: number;
+  } | null,
+  puzzle: PuzzleData | null,
+  activeColorId: number,
+  hintRegionId: number | null,
+  highlightMatching: boolean,
+  highlightStyle: RegionHighlightStyle,
+  hintFillStyle: HintFillStyle,
+  hintColorArgb: number
+): boolean {
+  if (!prevMeta) return false;
+  return (
+    prevMeta.puzzle === puzzle &&
+    prevMeta.activeColorId === activeColorId &&
+    prevMeta.hintRegionId === hintRegionId &&
+    prevMeta.highlightMatching === highlightMatching &&
+    prevMeta.highlightStyle === highlightStyle &&
+    prevMeta.hintFillStyle === hintFillStyle &&
+    prevMeta.hintColorArgb === hintColorArgb
+  );
+}
+
+function canPatchRootHighlightCanvas(
+  configChanged: boolean,
+  prevMeta: unknown,
+  canvas: HTMLCanvasElement | null,
+  imgData: ImageData | null,
+  width: number,
+  height: number
+): boolean {
+  if (configChanged || !prevMeta || !canvas || !imgData) return false;
+  return (
+    canvas.width === width &&
+    canvas.height === height &&
+    imgData.width === width &&
+    imgData.height === height
+  );
+}
+
+function collectVisibleSingleLayerRegions(
+  layer: NestedPuzzleLayer,
+  puzzleWidth: number,
+  puzzleHeight: number,
+  filledRegionIds: ReadonlySet<number>,
+  isFreeColor: boolean,
+  prominentLayerIds: ReadonlySet<string>,
+  visLeft: number,
+  visTop: number,
+  visRight: number,
+  visBottom: number,
+  colorSet: Set<number>,
+  regionSet: Set<number>,
+  nestedColorSet: Set<number>
+): void {
+  if (!layer || layer.width <= 0 || layer.height <= 0 || !isValidNormalizedRect(layer.worldBounds)) {
+    return;
+  }
+  const b = layer.worldBounds;
+  const wx = b.x * puzzleWidth;
+  const wy = b.y * puzzleHeight;
+  const ww = b.width * puzzleWidth;
+  const wh = b.height * puzzleHeight;
+  if (wx + ww < visLeft || wx > visRight || wy + wh < visTop || wy > visBottom) {
+    return;
+  }
+  const isProminent = prominentLayerIds.has(layer.layerId);
+  const skipFilledLayer = !isFreeColor || !isProminent;
+  const scaleX = ww / layer.width;
+  const scaleY = wh / layer.height;
+  const localL = (visLeft - wx) / scaleX;
+  const localR = (visRight - wx) / scaleX;
+  const localT = (visTop - wy) / scaleY;
+  const localB = (visBottom - wy) / scaleY;
+  const layerRegions = layer.regions;
+  for (let j = 0; j < layerRegions.length; j++) {
+    const reg = layerRegions[j];
+    const isFilled = filledRegionIds.has(reg.id);
+    if (isFilled && skipFilledLayer) continue;
+    if (
+      reg.maxX + 1 < localL ||
+      reg.minX > localR ||
+      reg.maxY + 1 < localT ||
+      reg.minY > localB
+    ) {
+      continue;
+    }
+    if (!isFilled) {
+      colorSet.add(reg.colorId);
+      regionSet.add(reg.id);
+    }
+    if (isProminent) {
+      nestedColorSet.add(reg.colorId);
+    }
+  }
+}
+
+function collectVisiblePaletteAndRegionIds(
+  puzzle: PuzzleData,
+  sortedNestedLayersDesc: readonly NestedPuzzleLayer[],
+  filledRegionIds: ReadonlySet<number>,
+  isFreeColor: boolean,
+  prominentLayerIds: ReadonlySet<string>,
+  visLeft: number,
+  visTop: number,
+  visRight: number,
+  visBottom: number,
+  colorSet: Set<number>,
+  regionSet: Set<number>,
+  nestedColorSet: Set<number>
+): void {
+  const skipFilledRoot = !isFreeColor || prominentLayerIds.size === 0;
+  const rootRegions = puzzle.regions;
+  for (let i = 0; i < rootRegions.length; i++) {
+    const reg = rootRegions[i];
+    const isFilled = filledRegionIds.has(reg.id);
+    if (isFilled && skipFilledRoot) continue;
+    if (
+      reg.maxX >= visLeft &&
+      reg.minX <= visRight &&
+      reg.maxY >= visTop &&
+      reg.minY <= visBottom &&
+      !isFilled
+    ) {
+      colorSet.add(reg.colorId);
+      regionSet.add(reg.id);
+    }
+  }
+
+  for (let li = 0; li < sortedNestedLayersDesc.length; li++) {
+    collectVisibleSingleLayerRegions(
+      sortedNestedLayersDesc[li],
+      puzzle.width,
+      puzzle.height,
+      filledRegionIds,
+      isFreeColor,
+      prominentLayerIds,
+      visLeft,
+      visTop,
+      visRight,
+      visBottom,
+      colorSet,
+      regionSet,
+      nestedColorSet
+    );
+  }
+}
+
+function canReuseLayerCacheBuffers(prev: LayerCanvasCache['layerRef'], next: NestedPuzzleLayer): boolean {
+  return (
+    prev.regionMap === next.regionMap &&
+    prev.borderMap === next.borderMap &&
+    prev.regions === next.regions &&
+    prev.width === next.width &&
+    prev.height === next.height &&
+    prev.imageBlobKey === next.imageBlobKey
+  );
+}
+
+function rectsOverlapOrMatch(
+  a: NestedPuzzleLayer['worldBounds'],
+  b: NestedPuzzleLayer['worldBounds']
+): boolean {
+  return !(
+    a.x + a.width <= b.x ||
+    b.x + b.width <= a.x ||
+    a.y + a.height <= b.y ||
+    b.y + b.height <= a.y
+  );
+}
+
+function haveSameOverlappingDeeperChildren(
+  nextLayer: NestedPuzzleLayer,
+  prevLayers: readonly NestedPuzzleLayer[] | undefined,
+  nextLayers: readonly NestedPuzzleLayer[] | undefined
+): boolean {
+  if (!nextLayers || nextLayers.length === 0) {
+    return !prevLayers || prevLayers.length === 0;
+  }
+  let nextCount = 0;
+  for (let i = 0; i < nextLayers.length; i++) {
+    const child = nextLayers[i];
+    if (child.depth > nextLayer.depth && rectsOverlapOrMatch(child.worldBounds, nextLayer.worldBounds)) {
+      nextCount += 1;
+    }
+  }
+  if (!prevLayers || prevLayers.length === 0) {
+    return nextCount === 0;
+  }
+  let prevCount = 0;
+  for (let i = 0; i < prevLayers.length; i++) {
+    const prevChild = prevLayers[i];
+    if (
+      prevChild.depth > nextLayer.depth &&
+      rectsOverlapOrMatch(prevChild.worldBounds, nextLayer.worldBounds)
+    ) {
+      prevCount += 1;
+      let matched = false;
+      for (let j = 0; j < nextLayers.length; j++) {
+        const nextChild = nextLayers[j];
+        if (
+          nextChild.layerId === prevChild.layerId &&
+          nextChild.depth === prevChild.depth &&
+          nextChild.worldBounds.x === prevChild.worldBounds.x &&
+          nextChild.worldBounds.y === prevChild.worldBounds.y &&
+          nextChild.worldBounds.width === prevChild.worldBounds.width &&
+          nextChild.worldBounds.height === prevChild.worldBounds.height
+        ) {
+          matched = true;
+          break;
+        }
+      }
+      if (!matched) return false;
+    }
+  }
+  return prevCount === nextCount;
+}
+
+function reconcileLayerCachesForPuzzleTransition(
+  caches: Map<string, LayerCanvasCache>,
+  layerPaintVersions: Map<string, number>,
+  nextPuzzle: PuzzleData,
+  prevPuzzle: PuzzleData | null,
+  regionColorMode: RegionColorMode,
+  isFreeColorMode: boolean
+): void {
+  if (caches.size === 0) return;
+  const nextById = new Map<string, NestedPuzzleLayer>();
+  const nextLayers = nextPuzzle.nestedLayers;
+  if (Array.isArray(nextLayers)) {
+    for (let i = 0; i < nextLayers.length; i++) {
+      const layer = nextLayers[i];
+      if (layer) nextById.set(layer.layerId, layer);
+    }
+  }
+  const isDetailMode = regionColorMode === 'DETAIL';
+  for (const [layerId, cache] of caches) {
+    const nextLayer = nextById.get(layerId);
+    if (!nextLayer || !canReuseLayerCacheBuffers(cache.layerRef, nextLayer)) {
+      disposeLayerCanvasCache(cache);
+      caches.delete(layerId);
+      layerPaintVersions.delete(layerId);
+      continue;
+    }
+    const prevBounds = cache.layerRef.worldBounds;
+    const nextBounds = nextLayer.worldBounds;
+    if (
+      prevBounds.x !== nextBounds.x ||
+      prevBounds.y !== nextBounds.y ||
+      prevBounds.width !== nextBounds.width ||
+      prevBounds.height !== nextBounds.height
+    ) {
+      cache.silhouetteWorldX = NaN;
+    }
+    if (
+      cache.lastMode !== regionColorMode ||
+      cache.lastFreeColor !== isFreeColorMode ||
+      !haveSameOverlappingDeeperChildren(nextLayer, prevPuzzle?.nestedLayers, nextLayers)
+    ) {
+      cache.lastMode = null;
+    }
+    if (!isDetailMode && cache.sourcePixels) {
+      cache.sourcePixels = null;
+    }
+    cache.layerRef = nextLayer;
+    cache.highlightVersion = -1;
+    cache.highlightConfigVersion = -1;
+    cache.highlightDirtyRegionIds?.clear();
+    cache.selectionVersion = -1;
+    cache.lastFilledSetRef = null;
+    cache.lastFilledSetSize = -1;
+  }
+}
+
+function applyRetainedLayerRegionDiff(
+  cache: LayerCanvasCache,
+  region: Region,
+  isFilled: boolean,
+  isDetailMode: boolean,
+  isColoring: boolean,
+  palMap: Map<number, PaletteColor>,
+  paintedRegionColors: Map<number, number> | undefined,
+  dirtyLayers: Set<string>,
+  layerPaintVersions: Map<string, number>
+): void {
+  if (isDetailMode && !cache.sourcePixels && cache.sourceImage && isReadyCanvasImageSource(cache.sourceImage)) {
+    cache.sourcePixels = extractImagePixelsRgba(cache.sourceImage, cache.width, cache.height);
+  }
+  writeLayerRegionPixels(
+    cache,
+    region,
+    isFilled,
+    isDetailMode,
+    palMap,
+    paintedRegionColors,
+    isColoring
+  );
+  dirtyLayers.add(cache.layerId);
+  layerPaintVersions.set(cache.layerId, (layerPaintVersions.get(cache.layerId) ?? 0) + 1);
+}
+
+function findRetainedCacheRegion(
+  caches: ReadonlyMap<string, LayerCanvasCache>,
+  rId: number
+): { cache: LayerCanvasCache; region: Region } | null {
+  for (const cache of caches.values()) {
+    if (cache.lastMode === null) continue;
+    const region = cache.regionById.get(rId);
+    if (region) return { cache, region };
+  }
+  return null;
+}
+
+function syncRetainedLayerCachesForPaintDiff(
+  caches: Map<string, LayerCanvasCache>,
+  dirtyLayers: Set<string>,
+  layerPaintVersions: Map<string, number>,
+  prevPainted: ReadonlySet<number>,
+  prevColors: ReadonlyMap<number, number>,
+  filledRegionIds: ReadonlySet<number>,
+  paintedRegionColors: Map<number, number> | undefined,
+  isDetailMode: boolean,
+  isFreeColorMode: boolean,
+  puzzle: PuzzleData,
+  palMap: Map<number, PaletteColor>
+): void {
+  let hasActiveCache = false;
+  for (const cache of caches.values()) {
+    if (cache.lastMode !== null) {
+      hasActiveCache = true;
+      break;
+    }
+  }
+  if (!hasActiveCache) return;
+
+  dirtyLayers.clear();
+  const isColoring = Boolean(isFreeColorMode || puzzle.isFreeColor);
+  for (const rId of filledRegionIds) {
+    const curCol = paintedRegionColors?.get(rId);
+    if (!prevPainted.has(rId) || curCol !== prevColors.get(rId)) {
+      const hit = findRetainedCacheRegion(caches, rId);
+      if (hit) {
+        applyRetainedLayerRegionDiff(
+          hit.cache,
+          hit.region,
+          true,
+          isDetailMode,
+          isColoring,
+          palMap,
+          paintedRegionColors,
+          dirtyLayers,
+          layerPaintVersions
+        );
+      }
+    }
+  }
+  for (const rId of prevPainted) {
+    if (!filledRegionIds.has(rId)) {
+      const hit = findRetainedCacheRegion(caches, rId);
+      if (hit) {
+        applyRetainedLayerRegionDiff(
+          hit.cache,
+          hit.region,
+          false,
+          isDetailMode,
+          isColoring,
+          palMap,
+          paintedRegionColors,
+          dirtyLayers,
+          layerPaintVersions
+        );
+      }
+    }
+  }
+  if (dirtyLayers.size > 0) {
+    flushDirtyLayerCaches(caches, dirtyLayers, puzzle.nestedLayers);
+  }
+}
+
+function recordNestedDirtyHighlights(
+  prevFilled: ReadonlySet<number> | null,
+  nextFilled: ReadonlySet<number>,
+  worldRegionById: ReadonlyMap<number, UnifiedRegionRef>,
+  layerCaches: ReadonlyMap<string, LayerCanvasCache>
+): void {
+  if (!prevFilled || prevFilled === nextFilled || layerCaches.size === 0) return;
+  const markDirty = (rId: number) => {
+    const entry = worldRegionById.get(rId);
+    if (!entry?.layer) return;
+    const cache = layerCaches.get(entry.layer.layerId);
+    if (!cache) return;
+    (cache.highlightDirtyRegionIds ??= new Set()).add(rId);
+  };
+  for (const rId of nextFilled) {
+    if (!prevFilled.has(rId)) markDirty(rId);
+  }
+  for (const rId of prevFilled) {
+    if (!nextFilled.has(rId)) markDirty(rId);
+  }
+}
+
+function patchRootHighlightDelta(
+  hCtx: CanvasRenderingContext2D,
+  imgData: ImageData,
+  width: number,
+  height: number,
+  borderMap: Uint8Array,
+  rootRegionById: ReadonlyMap<number, Region>,
+  prevFilled: ReadonlySet<number>,
+  nextFilled: ReadonlySet<number>,
+  activeColorId: number,
+  hintRegionId: number | null,
+  highlightMatching: boolean,
+  highlightStyle: RegionHighlightStyle,
+  hintFillStyle: HintFillStyle,
+  hintColorArgb: number,
+  activePal: PaletteColor | undefined
+): boolean {
+  const dirtyRootIds = new Set<number>();
+  for (const rId of nextFilled) {
+    if (!prevFilled.has(rId) && rootRegionById.has(rId)) dirtyRootIds.add(rId);
+  }
+  for (const rId of prevFilled) {
+    if (!nextFilled.has(rId) && rootRegionById.has(rId)) dirtyRootIds.add(rId);
+  }
+  if (dirtyRootIds.size > 0) {
+    const bounds = patchDirtyHighlightRegions(
+      imgData.data,
+      width,
+      height,
+      borderMap,
+      rootRegionById,
+      dirtyRootIds,
+      nextFilled,
+      activeColorId,
+      hintRegionId,
+      highlightMatching,
+      highlightStyle,
+      hintFillStyle,
+      hintColorArgb,
+      activePal
+    );
+    if (bounds) {
+      hCtx.putImageData(
+        imgData,
+        0,
+        0,
+        bounds.minX,
+        bounds.minY,
+        bounds.maxX - bounds.minX + 1,
+        bounds.maxY - bounds.minY + 1
+      );
+    }
+  }
+  return true;
 }
 
 function disposeAllLayerCaches(caches: Map<string, LayerCanvasCache>): void {
@@ -4233,11 +4922,89 @@ function purgeStaleOwnedLayerUrls(
   }
 }
 
+function evictExcessHydratedLayerImages(
+  hydratedImages: Map<string, HTMLImageElement>,
+  ownedUrls: Map<string, string>,
+  layerCaches: ReadonlyMap<string, LayerCanvasCache>,
+  maxEntries: number
+): void {
+  if (hydratedImages.size <= maxEntries) return;
+  const activeCacheKeys = new Set<string>();
+  for (const cache of layerCaches.values()) {
+    const k = cache.layerRef.imageBlobKey;
+    if (k) activeCacheKeys.add(k);
+  }
+  for (const key of hydratedImages.keys()) {
+    if (hydratedImages.size <= maxEntries) break;
+    if (activeCacheKeys.has(key)) continue;
+    const url = ownedUrls.get(key);
+    if (url) {
+      revokeOwnedObjectUrl(url);
+      ownedUrls.delete(key);
+    }
+    hydratedImages.delete(key);
+  }
+  if (hydratedImages.size <= maxEntries) return;
+  for (const key of hydratedImages.keys()) {
+    if (hydratedImages.size <= maxEntries) break;
+    const url = ownedUrls.get(key);
+    if (url) {
+      revokeOwnedObjectUrl(url);
+      ownedUrls.delete(key);
+    }
+    hydratedImages.delete(key);
+  }
+}
+
+function orderLayersForHydration(
+  layers: readonly NestedPuzzleLayer[],
+  puzzle: PuzzleData | null | undefined,
+  scale: number,
+  offset: { x: number; y: number },
+  container: HTMLDivElement | null
+): readonly NestedPuzzleLayer[] {
+  if (layers.length <= 1 || !puzzle || !container) return layers;
+  const w = container.clientWidth;
+  const h = container.clientHeight;
+  if (w <= 0 || h <= 0) return layers;
+  const baseScale = Math.min(w / puzzle.width, h / puzzle.height) * 0.92;
+  const effScale = scale * baseScale;
+  if (effScale <= 0) return layers;
+  const baseOffsetX = (w - puzzle.width * baseScale) / 2;
+  const baseOffsetY = (h - puzzle.height * baseScale) / 2;
+  const visLeft = (-offset.x - baseOffsetX) / effScale;
+  const visTop = (-offset.y - baseOffsetY) / effScale;
+  const visRight = visLeft + w / effScale;
+  const visBottom = visTop + h / effScale;
+
+  const visible: NestedPuzzleLayer[] = [];
+  const offscreen: NestedPuzzleLayer[] = [];
+  for (let i = 0; i < layers.length; i++) {
+    const layer = layers[i];
+    const b = layer?.worldBounds;
+    if (!b || !isValidNormalizedRect(b)) {
+      offscreen.push(layer);
+      continue;
+    }
+    const wx = b.x * puzzle.width;
+    const wy = b.y * puzzle.height;
+    const ww = b.width * puzzle.width;
+    const wh = b.height * puzzle.height;
+    if (wx + ww >= visLeft && wx <= visRight && wy + wh >= visTop && wy <= visBottom) {
+      visible.push(layer);
+    } else {
+      offscreen.push(layer);
+    }
+  }
+  return visible.length === 0 || offscreen.length === 0 ? layers : [...visible, ...offscreen];
+}
+
 function syncMaterializedLayerSourceImages(
   layerCaches: Map<string, LayerCanvasCache>,
   layerImages: LayerImageMapLike | undefined,
   hydratedImages: ReadonlyMap<string, HTMLImageElement>,
-  onlyKey?: string
+  onlyKey?: string,
+  _isDetailMode: boolean = false
 ): boolean {
   let updated = false;
   for (const cache of layerCaches.values()) {
@@ -4245,9 +5012,7 @@ function syncMaterializedLayerSourceImages(
     const resolvedImg = resolveLayerSourceImage(cache.layerRef, layerImages, hydratedImages);
     if (resolvedImg !== cache.sourceImage) {
       cache.sourceImage = resolvedImg;
-      cache.sourcePixels = resolvedImg
-        ? extractImagePixelsRgba(resolvedImg, cache.width, cache.height)
-        : null;
+      cache.sourcePixels = null;
       cache.lastMaskedPreviewImage = null;
       cache.lastMode = null;
       cache.lastImageLoaded = false;
@@ -4276,6 +5041,7 @@ function hydrateSingleLayerImageBlob(
   failedKeys: Set<string>,
   layerCachesRef: React.MutableRefObject<Map<string, LayerCanvasCache>>,
   layerImagesPropRef: React.MutableRefObject<LayerImageMapLike | undefined>,
+  isDetailMode: boolean,
   scheduleCanvasRedraw: () => void
 ): void {
   loadingKeys.add(key);
@@ -4304,11 +5070,18 @@ function hydrateSingleLayerImageBlob(
         }
         ownedUrls.set(key, objUrl);
         hydratedImages.set(key, img);
+        evictExcessHydratedLayerImages(
+          hydratedImages,
+          ownedUrls,
+          layerCachesRef.current,
+          MAX_HYDRATED_LAYER_IMAGES
+        );
         const cacheUpdated = syncMaterializedLayerSourceImages(
           layerCachesRef.current,
           layerImagesPropRef.current,
           hydratedImages,
-          key
+          key,
+          isDetailMode
         );
         if (cacheUpdated || layerCachesRef.current.size === 0) {
           scheduleCanvasRedraw();
@@ -4345,6 +5118,7 @@ function applySingleRegionBaseUpdate(
   palMap: Map<number, PaletteColor>,
   layerCaches: Map<string, LayerCanvasCache>,
   dirtyLayers: Set<string>,
+  layerPaintVersions: Map<string, number>,
   paintedRegionColors: Map<number, number> | undefined,
   isDetailMode: boolean,
   isFreeColorMode: boolean,
@@ -4379,8 +5153,13 @@ function applySingleRegionBaseUpdate(
     if (entry.region.maxY > rootDirty.maxY) rootDirty.maxY = entry.region.maxY;
     return;
   }
-  const cache = layerCaches.get(entry.layer.layerId);
-  if (cache && cache.layerRef === entry.layer) {
+  const layerId = entry.layer.layerId;
+  layerPaintVersions.set(layerId, (layerPaintVersions.get(layerId) ?? 0) + 1);
+  const cache = layerCaches.get(layerId);
+  if (cache && cache.layerRef.regions === entry.layer.regions) {
+    if (isDetailMode && !cache.sourcePixels && cache.sourceImage && isReadyCanvasImageSource(cache.sourceImage)) {
+      cache.sourcePixels = extractImagePixelsRgba(cache.sourceImage, cache.width, cache.height);
+    }
     writeLayerRegionPixels(
       cache,
       entry.region,
@@ -4390,7 +5169,7 @@ function applySingleRegionBaseUpdate(
       paintedRegionColors,
       isColoring
     );
-    dirtyLayers.add(entry.layer.layerId);
+    dirtyLayers.add(layerId);
   }
 }
 
@@ -4451,6 +5230,7 @@ function applyIncrementalBaseCanvasUpdate(
   worldMap: Map<number, UnifiedRegionRef>,
   layerCaches: Map<string, LayerCanvasCache>,
   dirtyLayers: Set<string>,
+  layerPaintVersions: Map<string, number>,
   prevPainted: Set<number>,
   prevColors: Map<number, number>,
   filledRegionIds: Set<number>,
@@ -4496,6 +5276,7 @@ function applyIncrementalBaseCanvasUpdate(
           palMap,
           layerCaches,
           dirtyLayers,
+          layerPaintVersions,
           paintedRegionColors,
           isDetailMode,
           isFreeColorMode,
@@ -4526,6 +5307,7 @@ function applyIncrementalBaseCanvasUpdate(
           palMap,
           layerCaches,
           dirtyLayers,
+          layerPaintVersions,
           paintedRegionColors,
           isDetailMode,
           isFreeColorMode,
@@ -4617,6 +5399,8 @@ function ensureLayerCanvasCache(
       highlightImageData: null,
       hasHighlightPixels: false,
       highlightVersion: -1,
+      highlightConfigVersion: -1,
+      highlightDirtyRegionIds: null,
       selectionCanvas: null,
       selectionImageData: null,
       hasSelectionPixels: false,
@@ -4640,6 +5424,7 @@ function ensureLayerCanvasCache(
       silhouetteWorldY: NaN,
       silhouetteWorldW: NaN,
       silhouetteWorldH: NaN,
+      silhouetteFilledVersion: -1,
       lastFilledSetRef: null,
       lastFilledSetSize: -1,
       hasUnfilledRegions: false,
@@ -4647,15 +5432,17 @@ function ensureLayerCanvasCache(
     caches.set(layer.layerId, cache);
   }
 
+  const isDetailMode = regionColorMode === 'DETAIL';
   const resolvedImg = resolveLayerSourceImage(layer, propImages, hydratedImages);
   if (resolvedImg !== cache.sourceImage) {
     cache.sourceImage = resolvedImg;
-    cache.sourcePixels = resolvedImg
-      ? extractImagePixelsRgba(resolvedImg, layer.width, layer.height)
-      : null;
+    cache.sourcePixels = null;
     cache.lastMaskedPreviewImage = null;
     cache.lastMode = null;
     cache.lastImageLoaded = false;
+  }
+  if (!isDetailMode && cache.sourcePixels) {
+    cache.sourcePixels = null;
   }
 
   const hasSourceImage = Boolean(cache.sourceImage);
@@ -4664,6 +5451,9 @@ function ensureLayerCanvasCache(
     cache.lastFreeColor !== isFreeColorMode ||
     cache.lastImageLoaded !== hasSourceImage
   ) {
+    if (isDetailMode && !cache.sourcePixels && cache.sourceImage) {
+      cache.sourcePixels = extractImagePixelsRgba(cache.sourceImage, layer.width, layer.height);
+    }
     const baseCtx = cache.baseCanvas.getContext('2d');
     if (baseCtx) {
       writeBaseCanvasPixels(
@@ -4674,7 +5464,7 @@ function ensureLayerCanvasCache(
         cache.regionById,
         paletteMap,
         paintedRegionColors,
-        regionColorMode === 'DETAIL',
+        isDetailMode,
         cache.sourcePixels,
         Boolean(isFreeColorMode || puzzle.isFreeColor)
       );
@@ -4731,18 +5521,92 @@ function syncLayerHighlightCanvas(
   highlightStyle: RegionHighlightStyle,
   hintFillStyle: HintFillStyle,
   hintColorArgb: number,
-  highlightVersion: number
+  highlightVersion: number,
+  highlightConfigVersion: number
 ): void {
+  if (
+    !hasLayerHighlightCandidates(
+      cache.layerRef.regions,
+      filledRegionIds,
+      activeColorId,
+      hintRegionId,
+      highlightMatching
+    )
+  ) {
+    releaseLayerHighlightBuffers(cache);
+    cache.highlightVersion = highlightVersion;
+    cache.highlightConfigVersion = highlightConfigVersion;
+    cache.highlightDirtyRegionIds?.clear();
+    return;
+  }
+
   if (cache.highlightVersion === highlightVersion) return;
+  const activePal = puzzle.palette.find((c) => c.id === activeColorId);
+
+  if (
+    cache.highlightConfigVersion === highlightConfigVersion &&
+    cache.highlightCanvas &&
+    cache.highlightCanvas.width === cache.width &&
+    cache.highlightCanvas.height === cache.height &&
+    cache.highlightImageData &&
+    cache.highlightImageData.width === cache.width &&
+    cache.highlightImageData.height === cache.height
+  ) {
+    const dirtyIds = cache.highlightDirtyRegionIds;
+    if (!dirtyIds || dirtyIds.size === 0) {
+      cache.highlightVersion = highlightVersion;
+      return;
+    }
+    const hCtx = cache.highlightCanvas.getContext('2d');
+    if (hCtx) {
+      const bounds = patchDirtyHighlightRegions(
+        cache.highlightImageData.data,
+        cache.width,
+        cache.height,
+        cache.layerRef.borderMap,
+        cache.regionById,
+        dirtyIds,
+        filledRegionIds,
+        activeColorId,
+        hintRegionId,
+        highlightMatching,
+        highlightStyle,
+        hintFillStyle,
+        hintColorArgb,
+        activePal
+      );
+      if (bounds) {
+        hCtx.putImageData(
+          cache.highlightImageData,
+          0,
+          0,
+          bounds.minX,
+          bounds.minY,
+          bounds.maxX - bounds.minX + 1,
+          bounds.maxY - bounds.minY + 1
+        );
+      }
+      dirtyIds.clear();
+      cache.hasHighlightPixels = true;
+      cache.highlightVersion = highlightVersion;
+      return;
+    }
+  }
+
   if (!cache.highlightCanvas) {
     cache.highlightCanvas = document.createElement('canvas');
+  }
+  if (cache.highlightCanvas.width !== cache.width || cache.highlightCanvas.height !== cache.height) {
     cache.highlightCanvas.width = cache.width;
     cache.highlightCanvas.height = cache.height;
+    cache.highlightImageData = null;
   }
   const hCtx = cache.highlightCanvas.getContext('2d');
   if (!hCtx) {
     cache.hasHighlightPixels = false;
     cache.highlightVersion = highlightVersion;
+    cache.highlightConfigVersion = highlightConfigVersion;
+    cache.highlightDirtyRegionIds?.clear();
     return;
   }
   let imgData = cache.highlightImageData;
@@ -4752,7 +5616,6 @@ function syncLayerHighlightCanvas(
   } else {
     imgData.data.fill(0);
   }
-  const activePal = puzzle.palette.find((c) => c.id === activeColorId);
   const anyPixel = renderHighlightLayerToImageData(
     imgData.data,
     cache.width,
@@ -4773,6 +5636,8 @@ function syncLayerHighlightCanvas(
   }
   cache.hasHighlightPixels = anyPixel;
   cache.highlightVersion = highlightVersion;
+  cache.highlightConfigVersion = highlightConfigVersion;
+  cache.highlightDirtyRegionIds?.clear();
 }
 
 function syncLayerSelectionCanvas(
@@ -4820,10 +5685,25 @@ function drawSingleNestedLayerPreview(
   wx: number,
   wy: number,
   ww: number,
-  wh: number
+  wh: number,
+  visLeft: number,
+  visTop: number,
+  visRight: number,
+  visBottom: number
 ): void {
   const maskedPreview = ensureLayerMaskedPreviewCanvas(cache);
-  ctx.drawImage(maskedPreview ?? cache.baseCanvas, wx, wy, ww, wh);
+  drawCroppedCanvasImage(
+    ctx,
+    maskedPreview ?? cache.baseCanvas,
+    wx,
+    wy,
+    ww,
+    wh,
+    visLeft,
+    visTop,
+    visRight,
+    visBottom
+  );
   if (!showPreviewBorders) return;
   if (!cache.borderCanvas) {
     const borderCanvas = document.createElement('canvas');
@@ -4832,7 +5712,18 @@ function drawSingleNestedLayerPreview(
     }
   }
   if (cache.borderCanvas) {
-    ctx.drawImage(cache.borderCanvas, wx, wy, ww, wh);
+    drawCroppedCanvasImage(
+      ctx,
+      cache.borderCanvas,
+      wx,
+      wy,
+      ww,
+      wh,
+      visLeft,
+      visTop,
+      visRight,
+      visBottom
+    );
   }
 }
 
@@ -4840,7 +5731,6 @@ function drawSingleNestedLayerInteractive(
   ctx: CanvasRenderingContext2D,
   puzzle: PuzzleData,
   cache: LayerCanvasCache,
-  layer: NestedPuzzleLayer,
   filledRegionIds: Set<number>,
   isColoring: boolean,
   wantHighlights: boolean,
@@ -4858,13 +5748,18 @@ function drawSingleNestedLayerInteractive(
   hintIntensity: number,
   currentPulseAlpha: number,
   highlightVersion: number,
+  highlightConfigVersion: number,
   selectionVersion: number,
   wx: number,
   wy: number,
   ww: number,
-  wh: number
+  wh: number,
+  visLeft: number,
+  visTop: number,
+  visRight: number,
+  visBottom: number
 ): void {
-  ctx.drawImage(cache.baseCanvas, wx, wy, ww, wh);
+  drawCroppedCanvasImage(ctx, cache.baseCanvas, wx, wy, ww, wh, visLeft, visTop, visRight, visBottom);
 
   if (wantHighlights) {
     syncLayerHighlightCanvas(
@@ -4877,7 +5772,8 @@ function drawSingleNestedLayerInteractive(
       highlightStyle,
       hintFillStyle,
       hintColorArgb,
-      highlightVersion
+      highlightVersion,
+      highlightConfigVersion
     );
     if (cache.hasHighlightPixels && cache.highlightCanvas) {
       ctx.save();
@@ -4887,9 +5783,22 @@ function drawSingleNestedLayerInteractive(
         hintIntensity,
         currentPulseAlpha
       );
-      ctx.drawImage(cache.highlightCanvas, wx, wy, ww, wh);
+      drawCroppedCanvasImage(
+        ctx,
+        cache.highlightCanvas,
+        wx,
+        wy,
+        ww,
+        wh,
+        visLeft,
+        visTop,
+        visRight,
+        visBottom
+      );
       ctx.restore();
     }
+  } else if (cache.highlightCanvas) {
+    releaseLayerHighlightBuffers(cache);
   }
 
   if (isColoring) {
@@ -4897,17 +5806,30 @@ function drawSingleNestedLayerInteractive(
     if (maskedPreview) {
       ctx.save();
       ctx.globalCompositeOperation = 'multiply';
-      ctx.drawImage(maskedPreview, wx, wy, ww, wh);
+      drawCroppedCanvasImage(ctx, maskedPreview, wx, wy, ww, wh, visLeft, visTop, visRight, visBottom);
       ctx.restore();
     }
   }
 
   if (wantSelection && selectedRegionIds) {
-    if (selectionLayerId === undefined || selectionLayerId === layer.layerId) {
+    if (selectionLayerId === undefined || selectionLayerId === cache.layerId) {
       syncLayerSelectionCanvas(cache, selectedRegionIds, selectionVersion);
       if (cache.hasSelectionPixels && cache.selectionCanvas) {
-        ctx.drawImage(cache.selectionCanvas, wx, wy, ww, wh);
+        drawCroppedCanvasImage(
+          ctx,
+          cache.selectionCanvas,
+          wx,
+          wy,
+          ww,
+          wh,
+          visLeft,
+          visTop,
+          visRight,
+          visBottom
+        );
       }
+    } else if (cache.selectionCanvas || cache.hasSelectionPixels) {
+      releaseLayerSelectionBuffers(cache);
     }
   }
 }
@@ -4944,14 +5866,13 @@ function ensureLayerSilhouetteCache(
   wy: number,
   ww: number,
   wh: number,
-  skipFilledRegionIds: ReadonlySet<number> | null
+  skipFilledRegionIds: ReadonlySet<number> | null,
+  layerPaintVersion: number
 ): void {
   const includeFilled = skipFilledRegionIds === null;
   const filledChanged =
     cache.silhouetteIncludeFilled !== includeFilled ||
-    (!includeFilled &&
-      (cache.silhouetteFilledRef !== skipFilledRegionIds ||
-        cache.silhouetteFilledSize !== skipFilledRegionIds.size));
+    (!includeFilled && cache.silhouetteFilledVersion !== layerPaintVersion);
   if (
     cache.silhouetteComputed &&
     !filledChanged &&
@@ -4974,6 +5895,7 @@ function ensureLayerSilhouetteCache(
     cache.silhouetteIncludeFilled = includeFilled;
     cache.silhouetteFilledRef = skipFilledRegionIds;
     cache.silhouetteFilledSize = skipFilledRegionIds ? skipFilledRegionIds.size : -1;
+    cache.silhouetteFilledVersion = layerPaintVersion;
   }
   cache.silhouettePath =
     cache.silhouetteSegments && layer.width > 0 && layer.height > 0
@@ -4996,6 +5918,7 @@ function drawVisibleNestedLayers(
   puzzle: PuzzleData,
   visibleLayers: readonly NestedPuzzleLayer[],
   caches: Map<string, LayerCanvasCache>,
+  layerPaintVersions: ReadonlyMap<string, number>,
   paletteMap: Map<number, PaletteColor>,
   propImages: LayerImageMapLike | undefined,
   hydratedImages: ReadonlyMap<string, HTMLImageElement>,
@@ -5019,10 +5942,16 @@ function drawVisibleNestedLayers(
   hintIntensity: number,
   currentPulseAlpha: number,
   highlightVersion: number,
+  highlightConfigVersion: number,
   selectionVersion: number,
   effScale: number,
   effDpr: number,
-  currentFrame: number
+  currentFrame: number,
+  visLeft: number,
+  visTop: number,
+  visRight: number,
+  visBottom: number,
+  isGestureActive: boolean
 ): void {
   const isColoring = Boolean(isFreeColorMode || puzzle.isFreeColor);
   const wantHighlights =
@@ -5068,19 +5997,32 @@ function drawVisibleNestedLayers(
         layerTexelRatio,
         true,
         hasDeeperChild,
-        LAYER_SMOOTHING_SCRATCH
+        LAYER_SMOOTHING_SCRATCH,
+        isGestureActive
       );
       ctx.imageSmoothingEnabled = smooth.imageSmoothingEnabled;
       ctx.imageSmoothingQuality = smooth.imageSmoothingQuality;
 
       if (isEffectivePreview) {
-        drawSingleNestedLayerPreview(ctx, cache, layer, showPreviewBorders, wx, wy, ww, wh);
+        drawSingleNestedLayerPreview(
+          ctx,
+          cache,
+          layer,
+          showPreviewBorders,
+          wx,
+          wy,
+          ww,
+          wh,
+          visLeft,
+          visTop,
+          visRight,
+          visBottom
+        );
       } else {
         drawSingleNestedLayerInteractive(
           ctx,
           puzzle,
           cache,
-          layer,
           filledRegionIds,
           isColoring,
           wantHighlights,
@@ -5098,11 +6040,16 @@ function drawVisibleNestedLayers(
           hintIntensity,
           currentPulseAlpha,
           highlightVersion,
+          highlightConfigVersion,
           selectionVersion,
           wx,
           wy,
           ww,
-          wh
+          wh,
+          visLeft,
+          visTop,
+          visRight,
+          visBottom
         );
       }
 
@@ -5122,7 +6069,8 @@ function drawVisibleNestedLayers(
           wy,
           ww,
           wh,
-          isEffectivePreview ? null : filledRegionIds
+          isEffectivePreview ? null : filledRegionIds,
+          layerPaintVersions.get(layer.layerId) ?? 0
         );
         strokeLayerSilhouette(
           ctx,
@@ -5155,9 +6103,9 @@ function computeLabelCornerFactor(charCount: number): number {
 
 function drawRegionCentroidGlows(
   ctx: CanvasRenderingContext2D,
-  worldCentroidX: number,
-  worldCentroidY: number,
-  worldMinDim: number,
+  screenX: number,
+  screenY: number,
+  screenMinDim: number,
   isActive: boolean,
   isHinted: boolean,
   highlightMatching: boolean,
@@ -5169,30 +6117,34 @@ function drawRegionCentroidGlows(
   ab: number,
   hintIntensity: number,
   pulseAlpha: number,
-  animateHint: boolean,
-  effScale: number
+  animateHint: boolean
 ): void {
   if (isActive && highlightMatching) {
     const alpha = animateHint ? pulseAlpha * hintIntensity * 0.8 : hintIntensity * 0.7;
     ctx.beginPath();
-    ctx.arc(worldCentroidX, worldCentroidY, Math.max(4 / effScale, worldMinDim * 0.18), 0, Math.PI * 2);
+    ctx.arc(screenX, screenY, Math.max(4, screenMinDim * 0.18), 0, Math.PI * 2);
     ctx.fillStyle = `rgba(${ar}, ${ag}, ${ab}, ${alpha})`;
     ctx.fill();
   }
   if (isHinted) {
     const alpha = animateHint ? pulseAlpha * hintIntensity * 0.95 : hintIntensity * 0.9;
     ctx.beginPath();
-    ctx.arc(worldCentroidX, worldCentroidY, Math.max(8 / effScale, worldMinDim * 0.45), 0, Math.PI * 2);
+    ctx.arc(screenX, screenY, Math.max(8, screenMinDim * 0.45), 0, Math.PI * 2);
     ctx.fillStyle = `rgba(${hr}, ${hg}, ${hb}, ${alpha})`;
     ctx.fill();
   }
 }
 
+interface LabelRenderFontState {
+  lastAppliedFont: string;
+}
+
 function drawRegionLabelAndGlow(
   ctx: CanvasRenderingContext2D,
+  fontState: LabelRenderFontState,
   region: Region,
-  worldCentroidX: number,
-  worldCentroidY: number,
+  screenX: number,
+  screenY: number,
   worldMinDim: number,
   worldMaxRadius: number,
   activeColorId: number,
@@ -5211,37 +6163,35 @@ function drawRegionLabelAndGlow(
   pulseAlpha: number,
   animateHint: boolean,
   effScale: number,
-  effMinArtwork: number,
-  effMaxArtwork: number,
+  effMinScreen: number,
+  effMaxScreen: number,
+  viewW: number,
+  viewH: number,
+  cullPad: number,
   normalTextColor: string,
   activeTextColor: string,
   hintTextColor: string,
-  visLeft: number,
-  visTop: number,
-  visRight: number,
-  visBottom: number,
   isEffectivePreview: boolean
 ): void {
-  const isActive = region.colorId === activeColorId;
-  const isHinted = region.id === hintRegionId;
-
   if (
-    !isActive &&
-    !isHinted &&
-    (worldCentroidX < visLeft ||
-      worldCentroidX > visRight ||
-      worldCentroidY < visTop ||
-      worldCentroidY > visBottom)
+    screenX < -cullPad ||
+    screenX > viewW + cullPad ||
+    screenY < -cullPad ||
+    screenY > viewH + cullPad
   ) {
     return;
   }
 
+  const isActive = region.colorId === activeColorId;
+  const isHinted = region.id === hintRegionId;
+  const screenMinDim = worldMinDim * effScale;
+
   if (!isEffectivePreview && drawGlowCircle && (isActive || isHinted)) {
     drawRegionCentroidGlows(
       ctx,
-      worldCentroidX,
-      worldCentroidY,
-      worldMinDim,
+      screenX,
+      screenY,
+      screenMinDim,
       isActive,
       isHinted,
       highlightMatching,
@@ -5253,8 +6203,7 @@ function drawRegionLabelAndGlow(
       ab,
       hintIntensity,
       pulseAlpha,
-      animateHint,
-      effScale
+      animateHint
     );
   }
 
@@ -5263,30 +6212,32 @@ function drawRegionLabelAndGlow(
   const labelText = displayNumberMap.get(region.colorId) || region.colorId.toString();
   const cornerFactor = computeLabelCornerFactor(labelText.length);
   const safetyMargin = 0.9;
-  const maxFittingArtworkSize =
-    worldMaxRadius > 0
-      ? (worldMaxRadius * safetyMargin) / cornerFactor
-      : (worldMinDim * 0.4 * safetyMargin) / cornerFactor;
+  const screenMaxRadius = worldMaxRadius * effScale;
+  const maxFittingScreenSize =
+    screenMaxRadius > 0
+      ? (screenMaxRadius * safetyMargin) / cornerFactor
+      : (screenMinDim * 0.4 * safetyMargin) / cornerFactor;
 
-  if (!isActive && !isHinted && maxFittingArtworkSize < effMinArtwork) {
+  if (!isActive && !isHinted && maxFittingScreenSize < effMinScreen) {
     return;
   }
 
-  const fitSize = Math.min(effMaxArtwork, maxFittingArtworkSize);
-  const targetTextSize =
-    isActive || isHinted ? Math.max(Math.min(effMinArtwork, 2 / effScale), fitSize) : fitSize;
+  const fitSize = Math.min(effMaxScreen, maxFittingScreenSize);
+  const targetScreenSize =
+    isActive || isHinted ? Math.max(Math.min(effMinScreen, 2), fitSize) : fitSize;
 
-  ctx.font = isHinted
-    ? `700 ${targetTextSize}px "Inter", -apple-system, sans-serif`
-    : `600 ${targetTextSize}px "Inter", -apple-system, sans-serif`;
+  const fontStr = getCachedLabelFont(targetScreenSize, isHinted);
+  if (fontStr !== fontState.lastAppliedFont) {
+    ctx.font = fontStr;
+    fontState.lastAppliedFont = fontStr;
+  }
 
   const isMatch = isActive && highlightMatching;
   ctx.fillStyle = isHinted ? hintTextColor : isMatch ? activeTextColor : normalTextColor;
 
-  // Scale stroke outline cleanly in screen space across 1x..256x zoom
-  ctx.lineWidth = Math.max(0.5 / effScale, Math.min(1.5 / effScale, targetTextSize * 0.22));
-  ctx.strokeText(labelText, worldCentroidX, worldCentroidY);
-  ctx.fillText(labelText, worldCentroidX, worldCentroidY);
+  ctx.lineWidth = Math.max(0.5, Math.min(1.5, targetScreenSize * 0.22));
+  ctx.strokeText(labelText, screenX, screenY);
+  ctx.fillText(labelText, screenX, screenY);
 }
 
 function renderLabels(
@@ -5306,6 +6257,10 @@ function renderLabels(
   pulseAlpha: number,
   animateHint: boolean,
   effScale: number,
+  artScreenX: number,
+  artScreenY: number,
+  viewW: number,
+  viewH: number,
   labelScale: number,
   minLabelSize: number,
   maxLabelSize: number,
@@ -5326,8 +6281,10 @@ function renderLabels(
   const ag = activePal ? activePal.g : 191;
   const ab = activePal ? activePal.b : 36;
 
-  const effMinArtwork = (minLabelSize * labelScale) / effScale;
-  const effMaxArtwork = (maxLabelSize * labelScale) / effScale;
+  const effMinScreen = minLabelSize * labelScale;
+  const effMaxScreen = maxLabelSize * labelScale;
+  const cullPad = Math.max(48, effMaxScreen * 2 + 24);
+  const fontState: LabelRenderFontState = { lastAppliedFont: '' };
 
   const normalTextColor = isEffectivePreview ? '#0f172a' : '#334155';
   const activeTextColor = '#d97706';
@@ -5336,7 +6293,7 @@ function renderLabels(
 
   ctx.textAlign = 'center';
   ctx.textBaseline = 'middle';
-  ctx.lineWidth = 2 / effScale;
+  ctx.lineWidth = 2;
   ctx.strokeStyle = 'rgba(255, 255, 255, 0.9)';
   ctx.lineJoin = 'round';
 
@@ -5348,9 +6305,10 @@ function renderLabels(
     const minDim = Math.min(region.maxX - region.minX + 1, region.maxY - region.minY + 1);
     drawRegionLabelAndGlow(
       ctx,
+      fontState,
       region,
-      region.centroidX,
-      region.centroidY,
+      artScreenX + region.centroidX * effScale,
+      artScreenY + region.centroidY * effScale,
       minDim,
       region.maxRadius,
       activeColorId,
@@ -5369,20 +6327,19 @@ function renderLabels(
       pulseAlpha,
       animateHint,
       effScale,
-      effMinArtwork,
-      effMaxArtwork,
+      effMinScreen,
+      effMaxScreen,
+      viewW,
+      viewH,
+      cullPad,
       normalTextColor,
       activeTextColor,
       hintTextColor,
-      visLeft,
-      visTop,
-      visRight,
-      visBottom,
       isEffectivePreview
     );
   }
 
-  // Pass 2: Visible non-culled nested layer regions in world coordinates
+  // Pass 2: Visible non-culled nested layer regions rendered in screen coordinates
   const hintedEntry = hintRegionId !== null ? worldRegionById.get(hintRegionId) : undefined;
   for (let li = 0; li < sortedNestedLayers.length; li++) {
     const layer = sortedNestedLayers[li];
@@ -5410,9 +6367,10 @@ function renderLabels(
         );
         drawRegionLabelAndGlow(
           ctx,
+          fontState,
           hintedEntry.region,
-          hintedEntry.worldCentroidX,
-          hintedEntry.worldCentroidY,
+          artScreenX + hintedEntry.worldCentroidX * effScale,
+          artScreenY + hintedEntry.worldCentroidY * effScale,
           minDim,
           hintedEntry.worldMaxRadius,
           activeColorId,
@@ -5431,15 +6389,14 @@ function renderLabels(
           pulseAlpha,
           animateHint,
           effScale,
-          effMinArtwork,
-          effMaxArtwork,
+          effMinScreen,
+          effMaxScreen,
+          viewW,
+          viewH,
+          cullPad,
           normalTextColor,
           activeTextColor,
           hintTextColor,
-          visLeft,
-          visTop,
-          visRight,
-          visBottom,
           isEffectivePreview
         );
       }
@@ -5459,9 +6416,10 @@ function renderLabels(
       );
       drawRegionLabelAndGlow(
         ctx,
+        fontState,
         region,
-        wx + region.centroidX * scaleX,
-        wy + region.centroidY * scaleY,
+        artScreenX + (wx + region.centroidX * scaleX) * effScale,
+        artScreenY + (wy + region.centroidY * scaleY) * effScale,
         worldMinDim,
         region.maxRadius * radiusScale,
         activeColorId,
@@ -5480,15 +6438,14 @@ function renderLabels(
         pulseAlpha,
         animateHint,
         effScale,
-        effMinArtwork,
-        effMaxArtwork,
+        effMinScreen,
+        effMaxScreen,
+        viewW,
+        viewH,
+        cullPad,
         normalTextColor,
         activeTextColor,
         hintTextColor,
-        visLeft,
-        visTop,
-        visRight,
-        visBottom,
         isEffectivePreview
       );
     }

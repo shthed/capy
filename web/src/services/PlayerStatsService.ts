@@ -1,5 +1,12 @@
 import { NativeBridge } from './NativeBridge';
 import { reportSwallowed } from './telemetry';
+import {
+  clearScheduledNativeBackup,
+  getLocalStorageRef,
+  getNativeBridgeRef,
+  registerStorageCacheInvalidator,
+  scheduleBackupWrite,
+} from './storage/BackupEngine';
 import { SafeLocalStore } from './storage/SafeLocalStore';
 import {
   PLAYER_STATS_STORAGE_KEY,
@@ -99,38 +106,100 @@ export function formatFastestCompletion(ms: number | null): string {
   return `${secs}s`;
 }
 
+interface StatsReadCache {
+  storageKey: string;
+  localRaw: string;
+  storageRef: Storage | null;
+  bridgeRef: unknown;
+  stats: PlayerLifetimeStats;
+}
+
 export class PlayerStatsService {
   private static memoryFallback: PlayerLifetimeStats = { ...DEFAULT_PLAYER_STATS };
+  private static readCache: StatsReadCache | null = null;
+  private static cacheListenerBound = false;
+
+  private static ensureCacheInvalidator(): void {
+    if (this.cacheListenerBound) return;
+    this.cacheListenerBound = true;
+    registerStorageCacheInvalidator(() => {
+      PlayerStatsService.readCache = null;
+    });
+  }
 
   static loadStats(): PlayerLifetimeStats {
+    this.ensureCacheInvalidator();
     try {
       if (SafeLocalStore.hasLocalStorage()) {
-        const raw =
-          SafeLocalStore.getItem(resolveScopedStorageKey(PLAYER_STATS_STORAGE_KEY)) ||
-          NativeBridge.loadBackup(resolveScopedBackupKey(PLAYER_STATS_STORAGE_KEY));
+        const storageKey = resolveScopedStorageKey(PLAYER_STATS_STORAGE_KEY);
+        const backupKey = resolveScopedBackupKey(PLAYER_STATS_STORAGE_KEY);
+        const localRaw = SafeLocalStore.getItem(storageKey);
+        const storageRef = getLocalStorageRef();
+        const bridgeRef = getNativeBridgeRef();
+        if (
+          this.readCache &&
+          typeof localRaw === 'string' &&
+          this.readCache.storageKey === storageKey &&
+          this.readCache.localRaw === localRaw &&
+          this.readCache.storageRef === storageRef &&
+          this.readCache.bridgeRef === bridgeRef
+        ) {
+          return { ...this.readCache.stats };
+        }
+        const raw = localRaw || NativeBridge.loadBackup(backupKey);
         if (!raw) {
+          this.readCache = null;
           return { ...DEFAULT_PLAYER_STATS };
         }
         const sanitized = sanitizePlayerStats(JSON.parse(raw));
         this.memoryFallback = sanitized;
+        if (typeof localRaw === 'string' && localRaw === raw) {
+          this.readCache = {
+            storageKey,
+            localRaw,
+            storageRef,
+            bridgeRef,
+            stats: { ...sanitized },
+          };
+        } else {
+          this.readCache = null;
+        }
         return sanitized;
       }
     } catch (err) {
+      this.readCache = null;
       reportSwallowed('PlayerStatsService.loadStats', err);
     }
     return { ...this.memoryFallback };
   }
 
-  static saveStats(stats: PlayerLifetimeStats): PlayerLifetimeStats {
+  static saveStats(stats: PlayerLifetimeStats, immediateBackup: boolean = true): PlayerLifetimeStats {
+    this.ensureCacheInvalidator();
     const sanitized = sanitizePlayerStats(stats);
     this.memoryFallback = sanitized;
     try {
+      const storageKey = resolveScopedStorageKey(PLAYER_STATS_STORAGE_KEY);
+      const backupKey = resolveScopedBackupKey(PLAYER_STATS_STORAGE_KEY);
       const serialized = JSON.stringify(sanitized);
       if (SafeLocalStore.hasLocalStorage()) {
-        SafeLocalStore.setItem(resolveScopedStorageKey(PLAYER_STATS_STORAGE_KEY), serialized);
+        SafeLocalStore.setItem(storageKey, serialized);
+        const currentLocal = SafeLocalStore.getItem(storageKey);
+        this.readCache =
+          typeof currentLocal === 'string' && currentLocal === serialized
+            ? {
+                storageKey,
+                localRaw: serialized,
+                storageRef: getLocalStorageRef(),
+                bridgeRef: getNativeBridgeRef(),
+                stats: { ...sanitized },
+              }
+            : null;
+      } else {
+        this.readCache = null;
       }
-      NativeBridge.saveBackup(resolveScopedBackupKey(PLAYER_STATS_STORAGE_KEY), serialized);
+      scheduleBackupWrite(backupKey, serialized, immediateBackup, storageKey);
     } catch (err) {
+      this.readCache = null;
       reportSwallowed('PlayerStatsService.saveStats', err);
     }
     return { ...sanitized };
@@ -141,11 +210,21 @@ export class PlayerStatsService {
     const zeroedJson = JSON.stringify(DEFAULT_PLAYER_STATS);
     const storageKey = resolveScopedStorageKey(PLAYER_STATS_STORAGE_KEY);
     const backupKey = resolveScopedBackupKey(PLAYER_STATS_STORAGE_KEY);
+    clearScheduledNativeBackup(backupKey);
+    this.readCache = null;
     try {
       if (SafeLocalStore.hasLocalStorage()) {
         const wroteLocal = SafeLocalStore.setItem(storageKey, zeroedJson);
         if (!wroteLocal) {
           SafeLocalStore.removeItem(storageKey);
+        } else {
+          this.readCache = {
+            storageKey,
+            localRaw: zeroedJson,
+            storageRef: getLocalStorageRef(),
+            bridgeRef: getNativeBridgeRef(),
+            stats: { ...DEFAULT_PLAYER_STATS },
+          };
         }
       }
       NativeBridge.saveBackup(backupKey, zeroedJson);
@@ -162,13 +241,16 @@ export class PlayerStatsService {
     const delta = clampNonNegInt(regionCount);
     const current = this.loadStats();
     if (delta <= 0) return current;
-    return this.saveStats({
-      ...current,
-      totalRegionsColored: current.totalRegionsColored + delta,
-      coopRegionsPainted: isCoopConnected
-        ? current.coopRegionsPainted + delta
-        : current.coopRegionsPainted,
-    });
+    return this.saveStats(
+      {
+        ...current,
+        totalRegionsColored: current.totalRegionsColored + delta,
+        coopRegionsPainted: isCoopConnected
+          ? current.coopRegionsPainted + delta
+          : current.coopRegionsPainted,
+      },
+      false
+    );
   }
 
   static recordPuzzleCompleted(options: {

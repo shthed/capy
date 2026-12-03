@@ -58,6 +58,7 @@ export interface FinishPaintStrokeEffects<TSnapshot = unknown> {
     filledRegionIds: number[];
     paintedRegionColors: Record<number, number> | undefined;
     isFreeColorMode: boolean;
+    resetEpoch?: number;
     zoomScale: number;
     panOffsetX: number;
     panOffsetY: number;

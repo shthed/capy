@@ -623,4 +623,390 @@ export async function runEngineCanvasPerfTests(vite) {
       'screenToCanvasCoords must not call getBoundingClientRect() directly'
     );
   }
+
+  // -------------------------------------------------------------------------
+  // 6. Infinite Zoom Multi-Depth Optimizations (Structural Sharing, Caching, Culling)
+  // -------------------------------------------------------------------------
+  {
+    const composerMod = await vite.ssrLoadModule('/src/engine/MaskedLayerComposer.ts');
+    const codecMod = await vite.ssrLoadModule('/src/services/CapyCodec.ts');
+    const backupMod = await vite.ssrLoadModule('/src/services/storage/BackupEngine.ts');
+    const statsMod = await vite.ssrLoadModule('/src/services/PlayerStatsService.ts');
+    const unifiedMod = await vite.ssrLoadModule('/src/engine/UnifiedPuzzleLayers.ts');
+    const pipelineMod = await vite.ssrLoadModule('/src/hooks/infiniteZoomPipeline.ts');
+    const paletteDockMod = await vite.ssrLoadModule('/src/components/PaletteDock.tsx');
+    const helpersMod = await vite.ssrLoadModule('/src/components/puzzleCanvasHelpers.ts');
+    const exporterMod = await vite.ssrLoadModule('/src/services/artworkExporter.ts');
+
+    const { embedNestedDetailLayerIntoPuzzle, wrapPuzzleWithOuterBorderLayer } = composerMod;
+    const { compressPuzzleRecord, estimateCompactPuzzleBytes } = codecMod;
+    const { isEmptySnapshotsPayload } = backupMod;
+    const { PlayerStatsService, DEFAULT_PLAYER_STATS } = statsMod;
+    const { buildUnifiedRegionIndex } = unifiedMod;
+    const { computeRegionDragSelection } = pipelineMod;
+    const { getDisplayNumberMap } = paletteDockMod;
+    const {
+      extractLayerSilhouetteContours,
+      hasLayerHighlightCandidates,
+      patchDirtyHighlightRegions,
+      resolveLayerImageSmoothing,
+    } = helpersMod;
+    const { generatePreviewDataUrl } = exporterMod;
+
+    // 6a. Structural sharing in MaskedLayerComposer + WeakMap RLE reuse in CapyCodec
+    const makeGridPuzzle = () => {
+      const w = 16;
+      const h = 16;
+      const regionMap = new Int32Array(w * h);
+      const borderMap = new Uint8Array(w * h);
+      const pix1 = [];
+      const pix2 = [];
+      for (let y = 0; y < h; y++) {
+        for (let x = 0; x < w; x++) {
+          const idx = y * w + x;
+          const id = x < 8 ? 1 : 2;
+          regionMap[idx] = id;
+          if (id === 1) pix1.push(idx);
+          else pix2.push(idx);
+        }
+      }
+      return {
+        width: w,
+        height: h,
+        palette: [
+          { id: 1, r: 220, g: 60, b: 60, hex: '#dc3c3c' },
+          { id: 2, r: 60, g: 140, b: 220, hex: '#3c8cdc' },
+        ],
+        regions: [
+          {
+            id: 1,
+            colorId: 1,
+            area: pix1.length,
+            pixels: new Int32Array(pix1),
+            centroidX: 4,
+            centroidY: 8,
+            minX: 0,
+            minY: 0,
+            maxX: 7,
+            maxY: 15,
+            maxRadius: 4,
+          },
+          {
+            id: 2,
+            colorId: 2,
+            area: pix2.length,
+            pixels: new Int32Array(pix2),
+            centroidX: 12,
+            centroidY: 8,
+            minX: 8,
+            minY: 0,
+            maxX: 15,
+            maxY: 15,
+            maxRadius: 4,
+          },
+        ],
+        regionMap,
+        borderMap,
+        isFreeColor: false,
+      };
+    };
+
+    const makeSubResult = (w = 8, h = 16) => {
+      const localRegionMap = new Int32Array(w * h);
+      const pix = [];
+      for (let i = 0; i < w * h; i++) {
+        localRegionMap[i] = 1;
+        pix.push(i);
+      }
+      return {
+        width: w,
+        height: h,
+        palette: [{ id: 1, r: 90, g: 180, b: 90, hex: '#5ab45a' }],
+        addedSwatches: [],
+        regions: [
+          {
+            id: 1,
+            colorId: 1,
+            area: pix.length,
+            pixels: new Int32Array(pix),
+            centroidX: w / 2,
+            centroidY: h / 2,
+            minX: 0,
+            minY: 0,
+            maxX: w - 1,
+            maxY: h - 1,
+            maxRadius: Math.min(w, h) / 2,
+          },
+        ],
+        localRegionMap,
+      };
+    };
+
+    const base = makeGridPuzzle();
+    const firstEmbed = embedNestedDetailLayerIntoPuzzle({
+      basePuzzle: base,
+      targetLayerId: null,
+      selectedRegionIds: new Set([1]),
+      subResult: makeSubResult(8, 16),
+      imageBlobKey: 'layer_iz_1',
+      layerId: 'layer_1',
+    });
+    assert.equal(firstEmbed.puzzle.nestedLayers?.length, 1);
+    const layer1Ref = firstEmbed.puzzle.nestedLayers[0];
+
+    const secondEmbed = embedNestedDetailLayerIntoPuzzle({
+      basePuzzle: firstEmbed.puzzle,
+      targetLayerId: null,
+      selectedRegionIds: new Set([2]),
+      subResult: makeSubResult(8, 16),
+      imageBlobKey: 'layer_iz_2',
+      layerId: 'layer_2',
+    });
+    assert.equal(
+      secondEmbed.puzzle.nestedLayers[0],
+      layer1Ref,
+      'embedNestedDetailLayerIntoPuzzle must share untouched nested layers by reference'
+    );
+
+    const wrapped = wrapPuzzleWithOuterBorderLayer({
+      basePuzzle: secondEmbed.puzzle,
+      outerSubResult: makeSubResult(24, 24),
+      innerBoundsInOuter: { x: 0.25, y: 0.25, width: 0.5, height: 0.5 },
+      previousRootImageBlobKey: 'layer_iz_root_d1',
+      previousRootLayerId: 'inner_root',
+    });
+    assert.equal(wrapped.puzzle.nestedLayers.length, 3);
+    const rebasedLayer1 = wrapped.puzzle.nestedLayers.find((l) => l.layerId === 'layer_1');
+    assert.ok(rebasedLayer1);
+    assert.equal(
+      rebasedLayer1.regionMap,
+      layer1Ref.regionMap,
+      'wrapPuzzleWithOuterBorderLayer must preserve nested layer regionMap reference'
+    );
+    assert.equal(
+      rebasedLayer1.regions,
+      layer1Ref.regions,
+      'wrapPuzzleWithOuterBorderLayer must preserve nested layer regions array reference'
+    );
+
+    const compactA = compressPuzzleRecord(secondEmbed.puzzle);
+    const compactB = compressPuzzleRecord(wrapped.puzzle);
+    const compactedRebasedL1 = compactB.nestedLayers?.find((l) => l.layerId === 'layer_1');
+    assert.ok(compactedRebasedL1);
+    assert.equal(
+      compactedRebasedL1.rleRegionMap,
+      compactA.nestedLayers[0].rleRegionMap,
+      'CapyCodec must reuse cached RLE bytes across shallow-copied rebased nested layers'
+    );
+    const estBytes1 = estimateCompactPuzzleBytes(wrapped.puzzle);
+    const estBytes2 = estimateCompactPuzzleBytes(wrapped.puzzle, 'data:image/jpeg;base64,AAAA');
+    assert.ok(estBytes2 > estBytes1 && estBytes1 > 0);
+
+    // 6b. isEmptySnapshotsPayload fast scan parity
+    assert.equal(isEmptySnapshotsPayload('[]'), true);
+    assert.equal(isEmptySnapshotsPayload('  [ \n\t\r ] '), true);
+    assert.equal(isEmptySnapshotsPayload('   '), true);
+    assert.equal(isEmptySnapshotsPayload('[{"id":"a"}]'), false);
+    assert.equal(isEmptySnapshotsPayload('[1]'), false);
+    assert.equal(isEmptySnapshotsPayload('{"a":1}'), false);
+
+    // 6c. PlayerStatsService cache consistency across updates & resetStats
+    const storeMap = new Map();
+    const prevLsDesc = Object.getOwnPropertyDescriptor(globalThis, 'localStorage');
+    Object.defineProperty(globalThis, 'localStorage', {
+      configurable: true,
+      writable: true,
+      enumerable: true,
+      value: {
+        getItem: (k) => (storeMap.has(k) ? storeMap.get(k) : null),
+        setItem: (k, v) => {
+          storeMap.set(k, String(v));
+        },
+        removeItem: (k) => {
+          storeMap.delete(k);
+        },
+        clear: () => storeMap.clear(),
+        key: (i) => Array.from(storeMap.keys())[i] ?? null,
+        get length() {
+          return storeMap.size;
+        },
+      },
+    });
+    try {
+      PlayerStatsService.resetStats();
+      assert.deepEqual(PlayerStatsService.loadStats(), DEFAULT_PLAYER_STATS);
+      PlayerStatsService.recordRegionsColored(7);
+      assert.equal(PlayerStatsService.loadStats().totalRegionsColored, 7);
+      PlayerStatsService.resetStats();
+      assert.equal(PlayerStatsService.loadStats().totalRegionsColored, 0);
+    } finally {
+      if (prevLsDesc) {
+        Object.defineProperty(globalThis, 'localStorage', prevLsDesc);
+      } else {
+        delete globalThis.localStorage;
+      }
+    }
+
+    // 6d. WeakMap buildUnifiedRegionIndex & computeRegionDragSelection early exit
+    const idx1 = buildUnifiedRegionIndex(secondEmbed.puzzle);
+    const idx2 = buildUnifiedRegionIndex(secondEmbed.puzzle);
+    assert.equal(idx1, idx2, 'buildUnifiedRegionIndex must return cached index for same puzzle');
+
+    const dragGrid = makeGridPuzzle();
+    const noOpDrag = computeRegionDragSelection(dragGrid, new Set([1]), null, new Set([1]));
+    assert.equal(
+      noOpDrag,
+      null,
+      'computeRegionDragSelection must early-exit null when all candidates are already selected'
+    );
+    const addDrag = computeRegionDragSelection(dragGrid, new Set([1]), null, new Set([2]));
+    assert.ok(addDrag && addDrag.changed && addDrag.nextSelected.has(1) && addDrag.nextSelected.has(2));
+
+    // 6e. PaletteDock.getDisplayNumberMap O(R + C log C) REMAINING sort order
+    const palCols = [
+      { id: 10, r: 200, g: 20, b: 20, hex: '#c81414' },
+      { id: 20, r: 20, g: 200, b: 20, hex: '#14c814' },
+      { id: 30, r: 20, g: 20, b: 200, hex: '#1414c8' },
+    ];
+    const palRegs = [
+      { id: 1, colorId: 20 },
+      { id: 2, colorId: 20 },
+      { id: 3, colorId: 20 },
+      { id: 4, colorId: 10 },
+    ];
+    const dispMap = getDisplayNumberMap(palCols, palRegs, 'REMAINING');
+    assert.equal(dispMap.get(20), '1');
+    assert.equal(dispMap.get(10), '2');
+    assert.equal(dispMap.get(30), '3');
+
+    // 6f. Silhouette contours, adaptive gesture smoothing, & dirty-rect highlights
+    const silMap = new Int32Array([
+      0, 1, 1, 0,
+      1, 1, 0, 0,
+      0, 1, 1, 0,
+      0, 0, 0, 0,
+    ]);
+    const contours = extractLayerSilhouetteContours(silMap, 4, 4, null);
+    assert.ok(
+      contours instanceof Float32Array && contours.length >= 4 && contours.length % 4 === 0,
+      'extractLayerSilhouetteContours must return packed Float32Array segment quads'
+    );
+    const openChainMap = new Int32Array([
+      1, 1, 2, 2,
+      1, 1, 2, 2,
+      1, 1, 2, 2,
+      0, 0, 0, 0,
+    ]);
+    const openContours = extractLayerSilhouetteContours(openChainMap, 4, 4, new Set([2]));
+    assert.ok(
+      openContours instanceof Float32Array &&
+        openContours.length >= 4 &&
+        openContours.length % 4 === 0,
+      'extractLayerSilhouetteContours must extract open boundary chains when skipping filled regions'
+    );
+
+    const activeSmooth = resolveLayerImageSmoothing(2, true, false, undefined, true);
+    assert.equal(activeSmooth.imageSmoothingEnabled, true);
+    assert.equal(activeSmooth.imageSmoothingQuality, 'low');
+    const activeDown = resolveLayerImageSmoothing(0.5, false, false, undefined, true);
+    assert.equal(activeDown.imageSmoothingEnabled, true);
+    assert.equal(activeDown.imageSmoothingQuality, 'medium');
+
+    const hRegById = new Map(base.regions.map((r) => [r.id, r]));
+    assert.equal(hasLayerHighlightCandidates(base.regions, new Set([1, 2]), 1, null, true), false);
+    assert.equal(hasLayerHighlightCandidates(base.regions, new Set([2]), 1, null, true), true);
+    const hData = new Uint8ClampedArray(base.width * base.height * 4);
+    const dirtyBox = patchDirtyHighlightRegions(
+      hData,
+      base.width,
+      base.height,
+      base.borderMap,
+      hRegById,
+      new Set([1]),
+      new Set(),
+      1,
+      null,
+      true,
+      'FULL_REGION',
+      'OVERLAY',
+      0xfffbbf24,
+      base.palette[0]
+    );
+    assert.deepEqual(dirtyBox, { minX: 0, minY: 0, maxX: 7, maxY: 15 });
+
+    // 6g. artworkExporter skips < 0.5px nested layers during preview generation
+    let createdCanvases = 0;
+    const prevDocDesc = Object.getOwnPropertyDescriptor(globalThis, 'document');
+    const noopCtx = {
+      fillStyle: '',
+      globalCompositeOperation: 'source-over',
+      fillRect() {},
+      drawImage() {},
+      createImageData: (cw, ch) => ({
+        width: cw,
+        height: ch,
+        data: new Uint8ClampedArray(cw * ch * 4),
+      }),
+      getImageData: (_x, _y, cw, ch) => ({ data: new Uint8ClampedArray(cw * ch * 4) }),
+      putImageData() {},
+    };
+    Object.defineProperty(globalThis, 'document', {
+      configurable: true,
+      writable: true,
+      enumerable: true,
+      value: {
+        createElement: () => {
+          createdCanvases += 1;
+          return {
+            width: 0,
+            height: 0,
+            getContext: () => noopCtx,
+            toDataURL: () => 'data:image/jpeg;base64,OK',
+          };
+        },
+      },
+    });
+    try {
+      const bigPuzzle = makeGridPuzzle();
+      bigPuzzle.width = 1000;
+      bigPuzzle.height = 1000;
+      bigPuzzle.nestedLayers = [
+        {
+          layerId: 'vis_layer',
+          depth: 1,
+          worldBounds: { x: 0.1, y: 0.1, width: 0.5, height: 0.5 },
+          width: 4,
+          height: 4,
+          regions: [],
+          regionMap: new Int32Array(16),
+          borderMap: new Uint8Array(16),
+        },
+        {
+          layerId: 'tiny_layer',
+          depth: 2,
+          worldBounds: { x: 0.2, y: 0.2, width: 0.001, height: 0.001 },
+          width: 4,
+          height: 4,
+          regions: [],
+          regionMap: new Int32Array(16),
+          borderMap: new Uint8Array(16),
+        },
+      ];
+      createdCanvases = 0;
+      const previewUrl = generatePreviewDataUrl(bigPuzzle, {}, new Set());
+      assert.equal(previewUrl, 'data:image/jpeg;base64,OK');
+      // 1 preview canvas + 1 fullCanvas + ONLY 1 layer canvas (tiny_layer < 0.5px skipped)
+      assert.equal(
+        createdCanvases,
+        3,
+        `Expected 3 canvases (preview + full + 1 visible nested layer), got ${createdCanvases}`
+      );
+    } finally {
+      if (prevDocDesc) {
+        Object.defineProperty(globalThis, 'document', prevDocDesc);
+      } else {
+        delete globalThis.document;
+      }
+    }
+  }
 }

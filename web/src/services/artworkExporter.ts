@@ -387,7 +387,8 @@ function compositeNestedLayers(
   customColors: ReadonlyMap<number, number> | undefined,
   layerImages: LayerImageLookup | undefined,
   isFreeOrCustom: boolean,
-  applyIncompleteVeil: boolean
+  applyIncompleteVeil: boolean,
+  targetScale: number = 1
 ): void {
   if (validLayers.length === 0) return;
   const paletteMap = new Map<number, PaletteColor>(puzzleData.palette.map((c) => [c.id, c]));
@@ -400,6 +401,7 @@ function compositeNestedLayers(
     const dw = b.width * puzzleData.width;
     const dh = b.height * puzzleData.height;
     if (dw <= 0 || dh <= 0) continue;
+    if (dw * targetScale < 0.5 || dh * targetScale < 0.5) continue;
 
     const layerCanvas = document.createElement('canvas');
     layerCanvas.width = layer.width;
@@ -498,6 +500,10 @@ export function generatePreviewDataUrl(
             maskCutoutExteriorTransparent(fCtx, puzzleData);
           }
           if (validNestedLayers.length > 0) {
+            const previewScale = Math.min(
+              canvas.width / Math.max(1, puzzleData.width),
+              canvas.height / Math.max(1, puzzleData.height)
+            );
             compositeNestedLayers(
               fCtx,
               puzzleData,
@@ -506,7 +512,8 @@ export function generatePreviewDataUrl(
               customColors,
               layerImages,
               isFreeOrCustom,
-              false
+              false,
+              previewScale
             );
           }
           ctx.drawImage(fullCanvas, 0, 0, canvas.width, canvas.height);

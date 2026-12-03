@@ -171,15 +171,6 @@ function buildNestedLayerWithGrid(
   return next;
 }
 
-function cloneNestedLayer(layer: NestedPuzzleLayer): NestedPuzzleLayer {
-  return buildNestedLayerWithGrid(
-    layer,
-    layer.regions.map(cloneRegion),
-    new Int32Array(layer.regionMap),
-    new Uint8Array(layer.borderMap)
-  );
-}
-
 export interface EmbedNestedDetailLayerParams {
   basePuzzle: PuzzleData;
   /** `null` or omitted targets root `basePuzzle`; string targets matching `NestedPuzzleLayer.layerId` */
@@ -812,7 +803,7 @@ export function embedNestedDetailLayerIntoPuzzle(
     rootRegionMap = cleared.nextRegionMap;
     rootBorderMap = cleared.nextBorderMap;
     for (let i = 0; i < existingLayers.length; i++) {
-      nextNestedLayers.push(cloneNestedLayer(existingLayers[i]));
+      nextNestedLayers.push(existingLayers[i]);
     }
   } else {
     rootRegions = params.basePuzzle.regions.map(cloneRegion);
@@ -821,7 +812,7 @@ export function embedNestedDetailLayerIntoPuzzle(
     for (let i = 0; i < existingLayers.length; i++) {
       const layer = existingLayers[i];
       if (layer.layerId !== parentLayer.layerId) {
-        nextNestedLayers.push(cloneNestedLayer(layer));
+        nextNestedLayers.push(layer);
         continue;
       }
       const cleared = clearRegionsFromLayerGrid(
@@ -952,10 +943,11 @@ export function wrapPuzzleWithOuterBorderLayer(
         `Rebased layer ${layer.layerId} depth ${nextDepth} is out of range (expected integer in 2..${MAX_ZOOM_DEPTH})`
       );
     }
-    const cloned = cloneNestedLayer(layer);
-    cloned.depth = nextDepth;
-    cloned.worldBounds = rebaseLayerWorldBounds(layer.worldBounds, clampedInnerBounds);
-    return cloned;
+    return {
+      ...layer,
+      depth: nextDepth,
+      worldBounds: rebaseLayerWorldBounds(layer.worldBounds, clampedInnerBounds),
+    };
   });
 
   const puzzle: PuzzleData = {

@@ -25,6 +25,7 @@ interface PaletteDockProps {
   largeText?: boolean;
   uiScale?: number;
   showCustomColorButton?: boolean;
+  displayNumberMap?: Map<number, string>;
   onColorSelected: (colorId: number) => void;
   onSyncActiveColor?: (colorId: number) => void;
   onColorHintRequested: (colorId: number) => void;
@@ -67,13 +68,15 @@ export function getDisplayNumberMap(
     case 'NUMBER':
       sorted.sort((a, b) => a.id - b.id);
       break;
-    case 'REMAINING':
-      sorted.sort((a, b) => {
-        const countA = regions.filter((r) => r.colorId === a.id).length;
-        const countB = regions.filter((r) => r.colorId === b.id).length;
-        return countB - countA;
-      });
+    case 'REMAINING': {
+      const counts = new Map<number, number>();
+      for (let i = 0; i < regions.length; i++) {
+        const cId = regions[i].colorId;
+        counts.set(cId, (counts.get(cId) || 0) + 1);
+      }
+      sorted.sort((a, b) => (counts.get(b.id) || 0) - (counts.get(a.id) || 0));
       break;
+    }
     case 'HUE':
       sorted.sort((a, b) => getHue(a.hex) - getHue(b.hex));
       break;
@@ -208,6 +211,8 @@ export function partitionDockPaletteByPriority(
   };
 }
 
+const EMPTY_COUNT_MAP = new Map<number, number>();
+
 export const PaletteDock: React.FC<PaletteDockProps> = React.memo(({
   palette,
   regions,
@@ -225,6 +230,7 @@ export const PaletteDock: React.FC<PaletteDockProps> = React.memo(({
   largeText = false,
   uiScale,
   showCustomColorButton = false,
+  displayNumberMap: displayNumberMapProp,
   onColorSelected,
   onSyncActiveColor,
   onColorHintRequested,
@@ -239,28 +245,32 @@ export const PaletteDock: React.FC<PaletteDockProps> = React.memo(({
   const onSyncActiveColorRef = useRef(onSyncActiveColor);
   onSyncActiveColorRef.current = onSyncActiveColor;
 
-  // Remaining counts per color (for standard color-by-number mode)
+  // Remaining counts per color (computed only in standard color-by-number mode)
   const remainingCountMap = useMemo(() => {
+    if (isFreeColorMode) return EMPTY_COUNT_MAP;
     const map = new Map<number, number>();
-    for (const r of regions) {
+    for (let i = 0; i < regions.length; i++) {
+      const r = regions[i];
       if (!filledRegionIds.has(r.id)) {
         map.set(r.colorId, (map.get(r.colorId) || 0) + 1);
       }
     }
     return map;
-  }, [regions, filledRegionIds]);
+  }, [regions, filledRegionIds, isFreeColorMode]);
 
-  // Color usage counts per color (for Free Colour Mode)
+  // Color usage counts per color (computed only in Free Colour Mode)
   const colorUsageMap = useMemo(() => {
+    if (!isFreeColorMode) return EMPTY_COUNT_MAP;
     const map = new Map<number, number>();
-    for (const r of regions) {
+    for (let i = 0; i < regions.length; i++) {
+      const r = regions[i];
       if (filledRegionIds.has(r.id)) {
         const colId = paintedRegionColors?.get(r.id) ?? r.colorId;
         map.set(colId, (map.get(colId) || 0) + 1);
       }
     }
     return map;
-  }, [regions, filledRegionIds, paintedRegionColors]);
+  }, [regions, filledRegionIds, paintedRegionColors, isFreeColorMode]);
 
   // Available palette in dock - hide active colour when the puzzle is complete
   const uncompletedPalette = useMemo(() => {
@@ -305,8 +315,8 @@ export const PaletteDock: React.FC<PaletteDockProps> = React.memo(({
   }, [uncompletedPalette, sortOrder, remainingCountMap, colorUsageMap, isFreeColorMode]);
 
   const displayNumberMap = useMemo(() => {
-    return getDisplayNumberMap(palette, regions, sortOrder);
-  }, [palette, regions, sortOrder]);
+    return displayNumberMapProp ?? getDisplayNumberMap(palette, regions, sortOrder);
+  }, [displayNumberMapProp, palette, regions, sortOrder]);
 
   // Stable-partition dock so prominently visible nested-layer colors float to front
   // while keeping standard 0-nested-layer puzzles 100% in sorted order

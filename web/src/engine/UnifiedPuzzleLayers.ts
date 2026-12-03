@@ -318,7 +318,19 @@ function buildNestedRegionRef(
   };
 }
 
+const cachedUnifiedRegionIndexes = new WeakMap<
+  PuzzleData,
+  { index: UnifiedRegionIndex; nestedCount: number; regionCount: number }
+>();
+
 export function buildUnifiedRegionIndex(puzzle: PuzzleData): UnifiedRegionIndex {
+  const nestedCount = Array.isArray(puzzle.nestedLayers) ? puzzle.nestedLayers.length : 0;
+  const regionCount = Array.isArray(puzzle.regions) ? puzzle.regions.length : 0;
+  const cached = cachedUnifiedRegionIndexes.get(puzzle);
+  if (cached && cached.nestedCount === nestedCount && cached.regionCount === regionCount) {
+    return cached.index;
+  }
+
   const rawRegions: Region[] = [];
   const byId = new Map<number, Region>();
   const worldById = new Map<number, UnifiedRegionRef>();
@@ -371,13 +383,15 @@ export function buildUnifiedRegionIndex(puzzle: PuzzleData): UnifiedRegionIndex 
   }
 
   const allRegions = hadCollision ? Array.from(byId.values()) : rawRegions;
-  return {
+  const index: UnifiedRegionIndex = {
     allRegions,
     byId,
     worldById,
     totalCount: byId.size,
     maxRegionId,
   };
+  cachedUnifiedRegionIndexes.set(puzzle, { index, nestedCount, regionCount });
+  return index;
 }
 
 function hasAnyPositiveRegionPixel(regionMap: Int32Array, totalPixels: number): boolean {
