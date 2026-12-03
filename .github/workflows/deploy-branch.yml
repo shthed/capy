@@ -126,10 +126,13 @@ jobs:
               typeof filename === 'string' &&
               (filename.startsWith('web/scripts/tests/e2e/') || filename === 'web/scripts/test.mjs');
 
+            const isDispatchedMainSync =
+              context.eventName === 'workflow_dispatch' && branch === 'sync/beta-from-main';
+
             let isDocsOnlyPr = false;
             let hasWebChanges = true;
             let hasE2eChanges = false;
-            if (isPullRequest && prNumber) {
+            if ((isPullRequest || isDispatchedMainSync) && prNumber) {
               try {
                 const files = await github.paginate(github.rest.pulls.listFiles, {
                   owner: context.repo.owner,
@@ -203,8 +206,6 @@ jobs:
             let baseRef = context.payload?.pull_request?.base?.ref || '';
             let prHeadRepoFullName = context.payload?.pull_request?.head?.repo?.full_name || '';
             let prHeadSha = context.payload?.pull_request?.head?.sha;
-            const isDispatchedMainSync =
-              context.eventName === 'workflow_dispatch' && branch === 'sync/beta-from-main';
             if ((isPullRequest || isDispatchedMainSync) && prNumber) {
               try {
                 const { data: prDetails } = await github.rest.pulls.get({
@@ -577,7 +578,26 @@ jobs:
           VITE_APPLE_CLOUDKIT_API_TOKEN: ${{ vars.VITE_APPLE_CLOUDKIT_API_TOKEN }}
           CAPY_PLAY_GAMES_APP_ID: ${{ vars.CAPY_PLAY_GAMES_APP_ID }}
           CAPY_ANDROID_SHA256_CERT_FINGERPRINTS: ${{ vars.CAPY_ANDROID_SHA256_CERT_FINGERPRINTS }}
-        run: ./gradlew app:testDebugUnitTest app:lintVitalRelease app:assembleDebug --build-cache
+        run: |
+          set -euo pipefail
+          GRADLE_LOG="$(mktemp)"
+          trap 'rm -f "${GRADLE_LOG}"' EXIT
+          for attempt in 1 2 3; do
+            set +e
+            ./gradlew app:testDebugUnitTest app:lintVitalRelease app:assembleDebug --build-cache 2>&1 | tee "${GRADLE_LOG}"
+            GRADLE_STATUS=${PIPESTATUS[0]}
+            set -e
+            if [ "${GRADLE_STATUS}" -eq 0 ]; then
+              break
+            fi
+            if [ "${attempt}" -lt 3 ] && grep -qiE 'status code 429|Too Many Requests|status code 50[234]|Could not get resource .*maven' "${GRADLE_LOG}"; then
+              BACKOFF=$((attempt * 15))
+              echo "::warning::Gradle hit transient Maven HTTP error on attempt ${attempt}/3; retrying in ${BACKOFF}s..."
+              sleep "${BACKOFF}"
+              continue
+            fi
+            exit "${GRADLE_STATUS}"
+          done
 
       - name: Stage build artifacts
         run: |

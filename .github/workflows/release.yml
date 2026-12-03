@@ -144,7 +144,24 @@ jobs:
           trap 'rm -f "${KEYSTORE_FILE}"' EXIT
           printf '%s' "${CAPY_KEYSTORE_BASE64}" | base64 --decode > "${KEYSTORE_FILE}"
           export CAPY_KEYSTORE_PATH="${KEYSTORE_FILE}"
-          ./gradlew app:testDebugUnitTest app:lintVitalRelease app:assembleRelease app:bundleRelease --build-cache
+          GRADLE_LOG="$(mktemp)"
+          trap 'rm -f "${KEYSTORE_FILE}" "${GRADLE_LOG}"' EXIT
+          for attempt in 1 2 3; do
+            set +e
+            ./gradlew app:testDebugUnitTest app:lintVitalRelease app:assembleRelease app:bundleRelease --build-cache 2>&1 | tee "${GRADLE_LOG}"
+            GRADLE_STATUS=${PIPESTATUS[0]}
+            set -e
+            if [ "${GRADLE_STATUS}" -eq 0 ]; then
+              break
+            fi
+            if [ "${attempt}" -lt 3 ] && grep -qiE 'status code 429|Too Many Requests|status code 50[234]|Could not get resource .*maven' "${GRADLE_LOG}"; then
+              BACKOFF=$((attempt * 15))
+              echo "::warning::Gradle hit transient Maven HTTP error on attempt ${attempt}/3; retrying in ${BACKOFF}s..."
+              sleep "${BACKOFF}"
+              continue
+            fi
+            exit "${GRADLE_STATUS}"
+          done
           cp app/build/outputs/apk/release/app-release.apk "release-assets/capy-${TAG_NAME}.apk"
           cp app/build/outputs/bundle/release/app-release.aab "release-assets/capy-${TAG_NAME}.aab"
           rm -f "${KEYSTORE_FILE}"

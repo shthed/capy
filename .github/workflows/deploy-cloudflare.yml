@@ -231,21 +231,33 @@ jobs:
           check_health() {
             local url="$1"
             local required="$2"
-            local body
+            local body_file headers_file status body cf_mitigated cf_ray
+            body_file="$(mktemp)"
+            headers_file="$(mktemp)"
             for attempt in 1 2 3 4 5 6 7 8 9 10; do
-              if body="$(curl -fsSL --max-time 10 "${url}")" && node -e 'const j = JSON.parse(process.argv[1]); if (j.ok !== true) process.exit(1);' "${body}"; then
+              status="$(curl -sSL -D "${headers_file}" -o "${body_file}" -w '%{http_code}' \
+                --max-time 10 \
+                -H 'Accept: application/json' \
+                -A 'CapyPaint-CI-HealthCheck/1.0 (+https://capypaint.com)' \
+                "${url}" || true)"
+              body="$(cat "${body_file}" 2>/dev/null || true)"
+              if [ "${status}" = "200" ] && node -e 'const j = JSON.parse(process.argv[1]); if (j.ok !== true) process.exit(1);' "${body}" 2>/dev/null; then
+                rm -f "${body_file}" "${headers_file}"
                 echo "Verified ${url}: ${body}"
                 return 0
               fi
+              cf_mitigated="$(awk 'tolower($1)=="cf-mitigated:" {print $2; exit}' "${headers_file}" 2>/dev/null | tr -d '\r' || true)"
+              cf_ray="$(awk 'tolower($1)=="cf-ray:" {print $2; exit}' "${headers_file}" 2>/dev/null | tr -d '\r' || true)"
               if [ "${attempt}" -eq 10 ]; then
+                rm -f "${body_file}" "${headers_file}"
                 if [ "${required}" = "true" ]; then
-                  echo "ERROR: ${url} check failed after 10 attempts." >&2
+                  echo "::error::${url} health check failed after 10 attempts (HTTP ${status:-none}, cf-mitigated=${cf_mitigated:-none}, cf-ray=${cf_ray:-none}). Check Cloudflare Bot Fight / WAF rules if GitHub runner IPs are being challenged on /api/health." >&2
                   exit 1
                 fi
-                echo "::warning::${url} health probe did not succeed yet (capyboop.com zone not active on token)."
+                echo "::warning::${url} health probe returned HTTP ${status:-none} (cf-mitigated=${cf_mitigated:-none}; capyboop.com zone not active on token or challenged)."
                 return 0
               fi
-              echo "Waiting for Cloudflare edge propagation on ${url} (attempt ${attempt}/10)..."
+              echo "Waiting for Cloudflare edge propagation on ${url} (attempt ${attempt}/10, HTTP ${status:-none}, cf-mitigated=${cf_mitigated:-none})..."
               sleep 5
             done
           }
