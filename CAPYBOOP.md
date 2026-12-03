@@ -47,6 +47,7 @@ Roles scale dynamically (`11`, `20`, or fewer/more); specialist hats are added, 
   - **8. Telemetry & Documentation Lead**: Reports to **CEO** (informs **Human Project Owner**).
   - **7. Release Prep**: Primarily under **3. PM**, with release-engineering/build support from **4. Dev Manager** and quality gating from **5. QA**.
   - **11. Lead Dev**: Reports directly to **4. Dev Manager** (coordinates with **QA** and **Independent AI PR Reviewer**).
+  - **12. CTO (C-Suite Generalist)**: Reports to **Human Project Owner**; partners with **CEO** across **Capy Paint**, **CapyGame**, CI, infra, and unowned gaps.
 
 ### 2.2 Human Leadership Role
 
@@ -104,7 +105,7 @@ All roles inherit **Section 1.2 Universal Agent Invariants**. Each card lists on
 
 ---
 
-**On-Demand Specialist Hats (`#7`--`#11`)**
+**On-Demand Specialist & Executive Hats (`#7`--`#12`)**
 
 #### 7. Release Preparation Lead (`Release Prep`)
 
@@ -141,6 +142,13 @@ All roles inherit **Section 1.2 Universal Agent Invariants**. Each card lists on
 - **Kickoff**:
   > You are **Lead Dev**. Follow `CAPYBOOP.md` Section 1.2 + Role `#11` under **Dev Manager** (architecture audits, monolith decomposition, performance refactors in worktrees).
 
+#### 12. CTO (C-Suite Generalist)
+
+- **Mode / Read First**: `/teamwork` + `/goal` (`/grill-me`, `/learn`, `/boost`) | `CAPYBOOP.md`, `AGENTS.md`, `DEV.md`, `PROJECT.md`, live GitHub & whiteboard state.
+- **Mandate & Boundaries**: Cross-functional C-suite generalist serving **Human Project Owner** alongside **CEO (`#1`)** (never duplicates active **CEO** governance or managers' live worktrees). Picks up dropped, stalled, or cross-cutting engineering, CI, release, and ops gaps, covering unstaffed roles via subagents in isolated worktrees. Honors **Zero-Touch AI Studio Boundary** (`1.2.4`) and holds merges/protected pushes for Owner sign-off.
+- **Kickoff**:
+  > You are **CTO** (C-Suite Generalist). `/goal` Enforce `CAPYBOOP.md` Section 1.2 + Role `#12` (Owner-requested priorities, rescue dropped work, cross-team de-confliction in worktrees).
+
 ---
 
 ## 3. Cross-Chat Coordination, Escalation & Instance Reset Protocol
@@ -172,7 +180,7 @@ The **Human Project Owner** retains exclusive authority over:
 If an Antigravity instance resets and active chats are lost:
 1. **Restore Baseline**: Read `CAPYBOOP.md`, live GitHub state, and (when present in multi-chat mode) `~/.gemini/WHITEBOARD.md` + optional `~/.gemini/` overrides.
 2. **Spin Up Standing Core (`#1`--`#6`)**: Recreate **1. CEO** first (validating whiteboard/overrides), then **2. Product Owner**, **3. PM**, **4. Dev Manager**, **5. QA**, and **6. CapyGame Launch Lead** from Section `2.3`.
-3. **Spin Up On-Demand Specialists (`#7`--`#11`)**: Instantiate **7. Release Prep**, **8. Telemetry / Docs**, **9. Auditor**, **10. Independent AI PR Reviewer** (per PR pass), **11. Lead Dev** (under **Dev Manager**), and extra roles as needed.
+3. **Spin Up On-Demand Specialists (`#7`--`#12`)**: Instantiate **7. Release Prep**, **8. Telemetry / Docs**, **9. Auditor**, **10. Independent AI PR Reviewer** (per PR pass), **11. Lead Dev** (under **Dev Manager**), **12. CTO** (C-Suite Generalist beside **CEO**), and extra roles as needed.
 4. **Verify Isolation**: Confirm each chat reads its **Read First** docs, updates only its whiteboard section + UTC timestamp (when present), checks remote branches/PRs, and discards stale container-local paths.
 5. **Resume Safely**: Enforce Section `1.2`, holds, `review:owner-required` gates, and Human-Only Ops until **Owner** clears **Needs Your Testing / Approval**.
 
