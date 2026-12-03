@@ -39,3 +39,5 @@ Thumbs.db
 # AI Agent Coordination & Scratch Directories
 .agents/*
 !.agents/environment.json
+!.agents/skills/
+!.agents/skills/**
