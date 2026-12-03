@@ -12,6 +12,7 @@ export async function runAnalyticsWorkerTests(vite) {
   const { createServer } = await import('vite');
   const workerVite = await createServer({
     root: projectRoot,
+    configFile: false,
     plugins: [
       {
         name: 'capy-analytics-cf-virtual',
@@ -197,6 +198,51 @@ export async function runAnalyticsWorkerTests(vite) {
       }
     );
     assert.equal(limitedRes.status, 429);
+
+    const mirrorOptRes = await workerMod.default.fetch(
+      new Request('https://capypaint.com/api/analytics', {
+        method: 'OPTIONS',
+        headers: { Origin: 'https://paint.capyboop.com' },
+      }),
+      env
+    );
+    assert.equal(mirrorOptRes.status, 204);
+    assert.equal(
+      mirrorOptRes.headers.get('Access-Control-Allow-Origin'),
+      'https://paint.capyboop.com'
+    );
+
+    const pathOriginRes = await workerMod.default.fetch(
+      new Request('https://capypaint.com/api/analytics', {
+        method: 'OPTIONS',
+        headers: { Origin: 'https://capypaint.com/subpath' },
+      }),
+      env
+    );
+    assert.equal(pathOriginRes.status, 403);
+
+    // Streaming oversized body without Content-Length must abort with 413 Analytics payload error
+    const bigChunk = new TextEncoder().encode(
+      JSON.stringify({ events: [{ name: 'session_start', pad: 'x'.repeat(9000) }] })
+    );
+    const streamReq = new Request('https://capypaint.com/api/analytics', {
+      method: 'POST',
+      headers: {
+        Origin: 'https://capypaint.com',
+        'Content-Type': 'application/json',
+      },
+      body: new ReadableStream({
+        start(controller) {
+          controller.enqueue(bigChunk);
+          controller.close();
+        },
+      }),
+      duplex: 'half',
+    });
+    const streamRes = await workerMod.default.fetch(streamReq, env);
+    assert.equal(streamRes.status, 413);
+    const streamJson = await streamRes.json();
+    assert.match(String(streamJson.error || ''), /^Analytics payload exceeds/);
   }
 
   // 4. Client GameAnalyticsService: opt-out, privacy signals, host eligibility, batching & dedupe
@@ -443,6 +489,97 @@ export async function runAnalyticsWorkerTests(vite) {
       clientMod.configureGameAnalytics({ enabled: false });
       assert.equal(mockWin['ga-disable-G-CAPYTEST01'], true);
       assert.equal(clientMod.getQueuedAnalyticsEventsForTest().length, 0);
+
+      // Toggling analytics OFF -> ON re-arms session_end timing cleanly
+      const beaconsAfterReenable = [];
+      clientMod.resetGameAnalyticsForTest();
+      mockDoc.visibilityState = 'visible';
+      mockNav.sendBeacon = (url, blobOrStr) => {
+        beaconsAfterReenable.push({ url, payload: String(blobOrStr) });
+        return true;
+      };
+      clientMod.configureGameAnalytics({ enabled: true });
+      clientMod.startGameAnalyticsSession();
+      // Hide while opted-out zeroes sessionStartedAtMs without emitting a beacon; re-enabling re-arms it
+      clientMod.configureGameAnalytics({ enabled: false });
+      mockDoc.visibilityState = 'hidden';
+      docListeners.get('visibilitychange')?.();
+      assert.equal(beaconsAfterReenable.length, 0);
+      mockDoc.visibilityState = 'visible';
+      clientMod.configureGameAnalytics({ enabled: true });
+      mockDoc.visibilityState = 'hidden';
+      docListeners.get('visibilitychange')?.();
+      assert.equal(
+        beaconsAfterReenable.length,
+        1,
+        'Re-enabling analytics must re-arm sessionStartedAtMs so hide emits session_end'
+      );
+
+      // Android native WebView bridge must suppress GA4 gtag script injection completely
+      const webViewScripts = [];
+      const prevAndroid = mockWin.CapyAndroid;
+      mockDoc.visibilityState = 'visible';
+      mockDoc.head = {
+        appendChild(el) {
+          webViewScripts.push(el);
+        },
+      };
+      delete mockWin.dataLayer;
+      delete mockWin.gtag;
+      mockWin.CapyAndroid = { getAppVersion: () => '3.3.1' };
+      clientMod.resetGameAnalyticsForTest();
+      clientMod.configureGameAnalytics({ enabled: true });
+      clientMod.trackGameEvent('menu_action', { contextPrimary: 'settings_open' }, gaRuntime);
+      assert.equal(
+        webViewScripts.length,
+        0,
+        'Android WebView bridge must never inject Google Analytics scripts'
+      );
+      assert.equal(
+        mockWin.dataLayer,
+        undefined,
+        'Android WebView bridge must not initialize gtag dataLayer'
+      );
+      if (prevAndroid === undefined) delete mockWin.CapyAndroid;
+      else mockWin.CapyAndroid = prevAndroid;
+
+      // Failed flushGameAnalytics responses/errors requeue events for retry
+      clientMod.resetGameAnalyticsForTest();
+      clientMod.configureGameAnalytics({ enabled: true });
+      clientMod.trackGameEvent('tutorial_complete', {}, prodRuntime);
+      assert.equal(clientMod.getQueuedAnalyticsEventsForTest().length, 1);
+      const errFlush = await clientMod.flushGameAnalytics(false, prodRuntime, async () =>
+        new Response(null, { status: 503 })
+      );
+      assert.equal(errFlush, false);
+      assert.equal(
+        clientMod.getQueuedAnalyticsEventsForTest().length,
+        1,
+        'Failed 503 flush must requeue pending events for next attempt'
+      );
+      const rejectFlush = await clientMod.flushGameAnalytics(false, prodRuntime, async () => {
+        throw new Error('offline');
+      });
+      assert.equal(rejectFlush, false);
+      assert.equal(
+        clientMod.getQueuedAnalyticsEventsForTest().length,
+        1,
+        'Network-error flush must retain queued events'
+      );
+
+      // Stub gtag dataLayer proxy caps queued stub entries === 200 when real gtag.js is absent
+      delete mockWin.gtag;
+      mockWin.dataLayer = [];
+      clientMod.resetGameAnalyticsForTest();
+      clientMod.configureGameAnalytics({ enabled: true });
+      for (let i = 0; i < 240; i++) {
+        clientMod.trackGameEvent('menu_action', { contextPrimary: `item_${i}` }, gaRuntime);
+      }
+      assert.equal(
+        mockWin.dataLayer.length,
+        200,
+        `Stub dataLayer proxy must cap at exactly 200 entries, got ${mockWin.dataLayer.length}`
+      );
     } finally {
       clientMod.resetGameAnalyticsForTest();
       if (prevWin === undefined) delete globalThis.window;

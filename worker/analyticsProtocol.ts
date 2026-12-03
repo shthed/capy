@@ -1,4 +1,4 @@
-import { getUtf8ByteLength, isAllowedRelayOrigin } from './coopRoomProtocol';
+import { getUtf8ByteLength, isAllowedRelayOrigin, parseStrictOrigin } from './coopRoomProtocol';
 
 export const MAX_ANALYTICS_BODY_BYTES = 8192;
 export const MAX_ANALYTICS_BATCH_EVENTS = 25;
@@ -120,8 +120,9 @@ export function buildAnalyticsCorsHeaders(
     'Access-Control-Max-Age': '86400',
     Vary: 'Origin',
   };
-  if (origin && originAllowed) {
-    headers['Access-Control-Allow-Origin'] = origin;
+  const canonicalOrigin = parseStrictOrigin(origin);
+  if (canonicalOrigin && originAllowed) {
+    headers['Access-Control-Allow-Origin'] = canonicalOrigin;
   }
   return headers;
 }

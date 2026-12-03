@@ -10,6 +10,22 @@ import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { parseYaml } from './yamlParser.mjs';
 
+function resolveBashExecutable() {
+  if (process.platform === 'win32') {
+    const candidates = [
+      path.join(process.env.ProgramFiles || 'C:\\Program Files', 'Git', 'bin', 'bash.exe'),
+      path.join(process.env['ProgramFiles(x86)'] || 'C:\\Program Files (x86)', 'Git', 'bin', 'bash.exe'),
+      path.join(process.env.LOCALAPPDATA || '', 'Programs', 'Git', 'bin', 'bash.exe'),
+    ].filter(Boolean);
+    for (const candidate of candidates) {
+      if (fs.existsSync(candidate)) {
+        return candidate;
+      }
+    }
+  }
+  return 'bash';
+}
+
 export async function runRebrandPersonaTests({ projectRoot, logUnitStart, logUnitPass }) {
     logUnitStart('Testing rebrand-persona.mjs clean-room export, content transforms & zero-leak checks...');
     const {
@@ -88,11 +104,21 @@ export async function runRebrandPersonaTests({ projectRoot, logUnitStart, logUni
       fs.writeFileSync(path.join(tmpLeakCheck, 'ok.yml'), 'if: actor != "dependabot[bot]"\n', 'utf8');
       assert.equal(assertZeroSourcePersonaLeak(tmpLeakCheck), 1);
       const symlinkCliPath = path.join(tmpLeakCheck, 'rebrand-link.mjs');
-      fs.symlinkSync(path.resolve(projectRoot, 'scripts/rebrand-persona.mjs'), symlinkCliPath);
-      const symlinkOut = execFileSync(process.execPath, [symlinkCliPath, '--verify-clean', tmpLeakCheck], {
-        encoding: 'utf8',
-      });
-      assert.equal(symlinkOut.includes('Verified 1 clean files'), true);
+      let symlinkCreated = false;
+      try {
+        fs.symlinkSync(path.resolve(projectRoot, 'scripts/rebrand-persona.mjs'), symlinkCliPath);
+        symlinkCreated = true;
+      } catch (err) {
+        if (!(process.platform === 'win32' && err?.code === 'EPERM')) {
+          throw err;
+        }
+      }
+      if (symlinkCreated) {
+        const symlinkOut = execFileSync(process.execPath, [symlinkCliPath, '--verify-clean', tmpLeakCheck], {
+          encoding: 'utf8',
+        });
+        assert.equal(symlinkOut.includes('Verified 1 clean files'), true);
+      }
       fs.writeFileSync(path.join(tmpLeakCheck, 'leak.md'), 'See sync-beta-from-main workflow\n', 'utf8');
       assert.throws(() => assertZeroSourcePersonaLeak(tmpLeakCheck), /Forbidden persona token/);
     } finally {
@@ -610,11 +636,26 @@ export async function runRebrandPersonaTests({ projectRoot, logUnitStart, logUni
       }
       const srcNodeModules = path.join(projectRoot, 'node_modules');
       if (fs.existsSync(srcNodeModules)) {
-        fs.symlinkSync(srcNodeModules, stagedNodeModules, 'dir');
-        execFileSync(process.execPath, ['scripts/test.mjs', '--unit'], {
-          cwd: path.join(tmpCleanStage, 'web'),
-          stdio: 'pipe',
-        });
+        let linkedStagedNodeModules = false;
+        try {
+          fs.symlinkSync(
+            fs.realpathSync(srcNodeModules),
+            stagedNodeModules,
+            process.platform === 'win32' ? 'junction' : 'dir'
+          );
+          linkedStagedNodeModules = true;
+        } catch (err) {
+          if (!(process.platform === 'win32' && err?.code === 'EPERM')) {
+            throw err;
+          }
+          console.log('   (Windows host denied temp junction creation; skipping staged nested --unit run)');
+        }
+        if (linkedStagedNodeModules) {
+          execFileSync(process.execPath, ['scripts/test.mjs', '--unit'], {
+            cwd: path.join(tmpCleanStage, 'web'),
+            stdio: 'pipe',
+          });
+        }
       }
     } finally {
       try {
@@ -1847,7 +1888,7 @@ export async function runCiDevWorkflowTests({ projectRoot, logUnitStart, logUnit
     assert.ok(e2eRunStep && typeof e2eRunStep.run === 'string', 'Expected E2E execution step in e2e_release_gate');
     assert.equal(e2eRunStep?.env?.E2E_MODE, '${{ needs.prepare.outputs.e2e_mode }}');
     execFileSync(
-      'bash',
+      resolveBashExecutable(),
       ['--norc', '--noprofile', '-n'],
       {
         input: e2eRunStep.run,
@@ -2335,8 +2376,9 @@ export async function runCiDevWorkflowTests({ projectRoot, logUnitStart, logUnit
     );
     assert.ok(publishStep && typeof publishStep.run === 'string');
     const publishScript = publishStep.run;
+    const bashBin = resolveBashExecutable();
     execFileSync(
-      'bash',
+      bashBin,
       ['--norc', '--noprofile', '-n'],
       {
         input: publishScript.replace(/\$\{(?:version|commit_msg)\}/g, 'x'),
@@ -2383,7 +2425,6 @@ export async function runCiDevWorkflowTests({ projectRoot, logUnitStart, logUnit
     try {
       const bareRemoteDir = path.join(tmpPublishRepoDir, 'remote.git');
       const workRepoDir = path.join(tmpPublishRepoDir, 'work');
-      const logOutPath = path.join(tmpPublishRepoDir, 'fetch_head.log');
       fs.mkdirSync(workRepoDir, { recursive: true });
       execFileSync('git', ['init', '--bare', bareRemoteDir], { stdio: 'pipe' });
       execFileSync('git', ['init', '-b', 'main'], { cwd: workRepoDir, stdio: 'pipe' });
@@ -2402,10 +2443,10 @@ export async function runCiDevWorkflowTests({ projectRoot, logUnitStart, logUnit
           stdio: 'pipe',
         });
       }
-      execFileSync('git', ['remote', 'add', 'target', bareRemoteDir], { cwd: workRepoDir, stdio: 'pipe' });
+      execFileSync('git', ['remote', 'add', 'target', '../remote.git'], { cwd: workRepoDir, stdio: 'pipe' });
       execFileSync('git', ['push', 'target', 'main'], { cwd: workRepoDir, stdio: 'pipe' });
       const scanRc = execFileSync(
-        'bash',
+        bashBin,
         [
           '--norc',
           '--noprofile',
@@ -2413,18 +2454,18 @@ export async function runCiDevWorkflowTests({ projectRoot, logUnitStart, logUnit
           'pipefail',
           '-c',
           [
-            `git -C "${workRepoDir}" log HEAD --format="%an %ae %cn %ce %B%x00" > "${logOutPath}"`,
+            'git -C "./work" log HEAD --format="%an %ae %cn %ce %B%x00" > "./fetch_head.log"',
             'GREP_RC=0',
-            `grep -iaqzE "shthed|hairy[[:space:]_-]*dog[[:space:]_-]*trumpet|381055\\+|CAPYBOOP_SYNC_TOKEN" "${logOutPath}" || GREP_RC=$?`,
+            'grep -iaqzE "shthed|hairy[[:space:]_-]*dog[[:space:]_-]*trumpet|381055\\+|CAPYBOOP_SYNC_TOKEN" "./fetch_head.log" || GREP_RC=$?',
             'printf "%s" "$GREP_RC"',
           ].join('\n'),
         ],
-        { encoding: 'utf8', env: { ...process.env, BASH_ENV: '', PS1: '' } }
+        { cwd: tmpPublishRepoDir, encoding: 'utf8', env: { ...process.env, BASH_ENV: '', PS1: '' } }
       ).trim();
       assert.equal(scanRc, '0');
 
       const lsRemoteCodes = execFileSync(
-        'bash',
+        bashBin,
         [
           '--norc',
           '--noprofile',
@@ -2433,15 +2474,15 @@ export async function runCiDevWorkflowTests({ projectRoot, logUnitStart, logUnit
           '-c',
           [
             'rc_hit=0',
-            `git -C "${workRepoDir}" ls-remote --exit-code --heads target main >/dev/null || rc_hit=$?`,
+            'git -C "./work" ls-remote --exit-code --heads target main >/dev/null || rc_hit=$?',
             'rc_miss=0',
-            `git -C "${workRepoDir}" ls-remote --exit-code --heads target missing-branch >/dev/null || rc_miss=$?`,
+            'git -C "./work" ls-remote --exit-code --heads target missing-branch >/dev/null || rc_miss=$?',
             'rc_err=0',
-            `git -C "${workRepoDir}" ls-remote --exit-code --heads "${tmpPublishRepoDir}/does-not-exist.git" main >/dev/null 2>/dev/null || rc_err=$?`,
+            'git -C "./work" ls-remote --exit-code --heads "./does-not-exist.git" main >/dev/null 2>/dev/null || rc_err=$?',
             'printf "%s:%s:%s" "$rc_hit" "$rc_miss" "$rc_err"',
           ].join('\n'),
         ],
-        { encoding: 'utf8', env: { ...process.env, BASH_ENV: '', PS1: '' } }
+        { cwd: tmpPublishRepoDir, encoding: 'utf8', env: { ...process.env, BASH_ENV: '', PS1: '' } }
       ).trim();
       const [rcHit, rcMiss, rcErr] = lsRemoteCodes.split(':').map(Number);
       assert.equal(rcHit, 0);

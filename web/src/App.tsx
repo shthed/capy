@@ -819,6 +819,7 @@ export const App: React.FC = () => {
 
   useGameAnalytics({
     enabled: settings.anonymousAnalyticsEnabled !== false,
+    isLoading,
     activeSnapshotId,
     activeSave,
     puzzle,

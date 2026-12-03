@@ -34,7 +34,7 @@ export async function runSanityChangelogTests({ vite, projectRoot, webPkgJson, l
     );
     const changelogPath = path.resolve(projectRoot, '..', 'CHANGELOG.md');
     assert.equal(fs.existsSync(changelogPath), true, 'CHANGELOG.md must exist at repository root');
-    const changelogText = fs.readFileSync(changelogPath, 'utf8');
+    const changelogText = fs.readFileSync(changelogPath, 'utf8').replace(/\r\n/g, '\n');
     assert.equal(
       changelogText.startsWith('### '),
       true,

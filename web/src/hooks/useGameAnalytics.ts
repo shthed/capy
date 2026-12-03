@@ -12,6 +12,7 @@ const SETTINGS_TAB_NAMES = ['about', 'settings', 'hints', 'create', 'saves'] as 
 
 export interface UseGameAnalyticsOptions {
   enabled: boolean;
+  isLoading?: boolean;
   activeSnapshotId: string | null;
   activeSave?: SavedSnapshot;
   puzzle: PuzzleData | null;
@@ -35,6 +36,7 @@ export interface UseGameAnalyticsOptions {
  */
 export function useGameAnalytics({
   enabled,
+  isLoading = false,
   activeSnapshotId,
   activeSave,
   puzzle,
@@ -71,7 +73,7 @@ export function useGameAnalytics({
   }, [enabled]);
 
   useEffect(() => {
-    if (!activeSnapshotId || !puzzle || totalCount <= 0) {
+    if (isLoading || !activeSnapshotId || !puzzle || totalCount <= 0) {
       puzzleStateRef.current.unloaded = true;
       return;
     }
@@ -85,6 +87,7 @@ export function useGameAnalytics({
       : 'custom';
 
     if (prev.snapshotId !== activeSnapshotId) {
+      const isColdOrCompletedResume = prev.snapshotId === null && (filledCount > 0 || isCompleted);
       puzzleStateRef.current = {
         snapshotId: activeSnapshotId,
         startedAtMs: Date.now(),
@@ -92,12 +95,21 @@ export function useGameAnalytics({
         lastFilledCount: filledCount,
         unloaded: false,
       };
-      trackGameEvent('puzzle_start', {
-        contextPrimary: source,
-        contextSecondary: puzzleSlug,
-        valuePrimary: totalCount,
-        valueSecondary: isFreeColorMode ? 1 : 0,
-      });
+      if (!isColdOrCompletedResume) {
+        trackGameEvent('puzzle_start', {
+          contextPrimary: source,
+          contextSecondary: puzzleSlug,
+          valuePrimary: totalCount,
+          valueSecondary: isFreeColorMode ? 1 : 0,
+        });
+      }
+      return;
+    }
+
+    if (prev.unloaded) {
+      prev.unloaded = false;
+      prev.lastFilledCount = filledCount;
+      prev.wasCompleted = isCompleted;
       return;
     }
 
@@ -130,6 +142,7 @@ export function useGameAnalytics({
       });
     }
   }, [
+    isLoading,
     activeSnapshotId,
     activeSave?.sampleAssetPath,
     filledCount,
@@ -188,14 +201,15 @@ export function useGameAnalytics({
   }, [isFreeColorMode]);
 
   useEffect(() => {
-    if (!coopRoomCode) {
+    const active = Boolean(coopRoomCode && isCoopSessionActive() && coopParticipantCount > 0);
+    if (!coopRoomCode || !active) {
       lastCoopRoomRef.current = null;
       return;
     }
     if (lastCoopRoomRef.current === coopRoomCode) return;
     lastCoopRoomRef.current = coopRoomCode;
     trackGameEvent('coop_room_join', {
-      contextPrimary: isCoopSessionActive() ? 'active' : 'joined',
+      contextPrimary: 'active',
       valuePrimary: coopParticipantCount,
     });
   }, [coopRoomCode, isCoopSessionActive, coopParticipantCount]);

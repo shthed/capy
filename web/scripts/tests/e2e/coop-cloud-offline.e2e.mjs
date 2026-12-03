@@ -86,13 +86,12 @@ export async function runCoopCloudOfflineE2e(ctx) {
     await page.getByTestId('topbar-coop-btn').click();
     await page.getByTestId('share-progress-link-btn').waitFor({ state: 'visible', timeout: 3000 });
     await page.getByTestId('share-progress-link-btn').click();
-    await page.waitForFunction(
-      async () => (await navigator.clipboard.readText()).includes('#s='),
-      undefined,
-      { timeout: 3000 }
-    );
-
-    const sharedUrl = await page.evaluate(() => navigator.clipboard.readText());
+    let sharedUrl = '';
+    for (let attempt = 0; attempt < 30; attempt += 1) {
+      sharedUrl = await page.evaluate(() => navigator.clipboard.readText()).catch(() => '');
+      if (sharedUrl.includes('#s=')) break;
+      await page.waitForTimeout(100);
+    }
     assert.equal(sharedUrl.includes('#s='), true);
     assert.equal(sharedUrl.length < 2048, true);
 

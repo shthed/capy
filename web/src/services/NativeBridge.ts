@@ -1317,8 +1317,13 @@ export class NativeBridgeService {
         window.CapyAndroid.shareTextLink(title, safeUrl);
         return 'shared';
       }
-      if (typeof navigator !== 'undefined' && navigator.share) {
+      const ua = typeof navigator !== 'undefined' ? navigator.userAgent || '' : '';
+      const isMobileUa = /Android|webOS|iPhone|iPad|iPod|BlackBerry|IEMobile|Opera Mini/i.test(ua);
+      if (isMobileUa && typeof navigator !== 'undefined' && navigator.share) {
         await navigator.share({ title, url: safeUrl });
+        if (navigator.clipboard?.writeText) {
+          await navigator.clipboard.writeText(safeUrl).catch(() => {});
+        }
         return 'shared';
       }
     } catch {
@@ -1326,6 +1331,15 @@ export class NativeBridgeService {
     }
     if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
       await navigator.clipboard.writeText(safeUrl);
+      return 'copied';
+    }
+    if (typeof navigator !== 'undefined' && navigator.share) {
+      try {
+        await navigator.share({ title, url: safeUrl });
+        return 'shared';
+      } catch {
+        // Ignore dismissed or blocked desktop Web Share sheet
+      }
     }
     return 'copied';
   }

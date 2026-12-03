@@ -82,7 +82,9 @@ const eventQueue: QueuedAnalyticsEvent[] = [];
 const reportedErrorScopes = new Set<string>();
 let lifecycleCleanup: (() => void) | null = null;
 
-type GtagFn = (...args: unknown[]) => void;
+type GtagFn = ((...args: unknown[]) => void) & { __capyGtagProxy?: boolean };
+
+const MAX_STUB_DATALAYER_ENTRIES = 200;
 
 interface GaWindow extends Record<string, unknown> {
   dataLayer?: unknown[];
@@ -110,6 +112,7 @@ function setGaDisableFlag(measurementId: string | null, disabled: boolean): void
 
 export function ensureGa4Initialized(runtime?: AnalyticsRuntimeEnv): string | null {
   if (!shouldEmitAnalytics(runtime)) return null;
+  if (detectAnalyticsPlatform() === 'android_webview') return null;
   const measurementId = resolveGaMeasurementId(runtime?.explicitGaMeasurementId);
   if (!measurementId) return null;
   if (typeof window === 'undefined' || typeof document === 'undefined') return null;
@@ -123,11 +126,19 @@ export function ensureGa4Initialized(runtime?: AnalyticsRuntimeEnv): string | nu
       win.dataLayer = [];
     }
     if (typeof win.gtag !== 'function') {
-      win.gtag = function gtagProxy() {
+      const proxy: GtagFn = function gtagProxy() {
+        const layer = win.dataLayer;
+        if (!Array.isArray(layer)) return;
+        // Cap queued proxy payloads when gtag.js is blocked so long sessions never grow memory unboundedly
+        if (proxy.__capyGtagProxy && layer.length >= MAX_STUB_DATALAYER_ENTRIES) {
+          return;
+        }
         // gtag.js requires pushing the native Arguments object into window.dataLayer
         // eslint-disable-next-line prefer-rest-params
-        win.dataLayer?.push(arguments);
+        layer.push(arguments);
       };
+      proxy.__capyGtagProxy = true;
+      win.gtag = proxy;
     }
 
     // Google Consent Mode v2: cookieless analytics pings with ad storage & personalization denied
@@ -371,6 +382,9 @@ export function configureGameAnalytics(options: { enabled: boolean }): void {
   }
   setGaDisableFlag(configuredGaId, false);
   bindLifecycleOnce();
+  if (sessionStartSent && sessionStartedAtMs <= 0) {
+    sessionStartedAtMs = Date.now();
+  }
 }
 
 function stopFlushTimer(): void {
@@ -535,6 +549,12 @@ export function accumulateGameCounter(
   return true;
 }
 
+function requeueFailedBatch(batch: QueuedAnalyticsEvent[]): void {
+  if (!analyticsEnabled || batch.length === 0) return;
+  const combined = [...batch, ...eventQueue];
+  eventQueue.splice(0, eventQueue.length, ...combined.slice(-MAX_QUEUE_SIZE));
+}
+
 export async function flushGameAnalytics(
   preferBeacon = false,
   runtime?: AnalyticsRuntimeEnv,
@@ -576,7 +596,10 @@ export async function flushGameAnalytics(
   }
 
   const fetcher = fetchImpl ?? (typeof fetch === 'function' ? fetch : undefined);
-  if (!fetcher) return false;
+  if (!fetcher) {
+    requeueFailedBatch(batch);
+    return false;
+  }
 
   try {
     const res = await fetcher(url, {
@@ -586,9 +609,13 @@ export async function flushGameAnalytics(
       keepalive: true,
       credentials: 'omit',
     });
+    if (!res.ok) {
+      requeueFailedBatch(batch);
+    }
     return res.ok;
   } catch {
     // Analytics must never throw or disturb gameplay
+    requeueFailedBatch(batch);
     return false;
   }
 }
