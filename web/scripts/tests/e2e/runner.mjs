@@ -1,5 +1,5 @@
 /**
- * Part 2 Browser E2E Suite Orchestrator ([E2E 01/28]..[E2E 28/28]).
+ * Part 2 Browser E2E Suite Orchestrator ([E2E 01/29]..[E2E 29/29]).
  *
  * Runs 11 self-contained E2E suites in parallel across isolated BrowserContexts,
  * with support for --smoke, --suite=<csv>, --workers=<n>, and --shard=<i>/<n>.
@@ -7,8 +7,6 @@
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
-import { chromium } from 'playwright';
-import { preview } from 'vite';
 import { isServerListening } from './helpers.mjs';
 import { runBootE2e, runOnboardingE2e, runOffersE2e } from './boot-onboarding.e2e.mjs';
 import { runGameplaySettingsReplayE2e } from './gameplay-settings-replay.e2e.mjs';
@@ -141,17 +139,19 @@ export function selectE2eSuites({ smoke = false, suites = [], shard = null } = {
   return selected;
 }
 
-export function resolveChromiumExecutablePath() {
+export function resolveChromiumExecutablePath(chromiumApi = null) {
   if (process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH) {
     return process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH;
   }
-  try {
-    const bundled = chromium.executablePath();
-    if (bundled && fs.existsSync(bundled)) {
-      return bundled;
+  if (chromiumApi) {
+    try {
+      const bundled = chromiumApi.executablePath();
+      if (bundled && fs.existsSync(bundled)) {
+        return bundled;
+      }
+    } catch {
+      // Fall through to system browser discovery
     }
-  } catch {
-    // Fall through to system browser discovery
   }
   if (fs.existsSync('/usr/bin/chromium')) return '/usr/bin/chromium';
   if (fs.existsSync('/usr/bin/google-chrome')) return '/usr/bin/google-chrome';
@@ -196,6 +196,11 @@ export async function runBrowserBasicsSuite({
     `\n=== PART 2: ${modeLabel} Browser E2E Suite (${selectedSuites.length} suites, ${expectedStageTotal} stages, workers=${concurrency}) ===`
   );
 
+  const [{ chromium }, { preview }] = await Promise.all([
+    import('playwright'),
+    import('vite'),
+  ]);
+
   const suiteStartMs = Date.now();
   let previewServer = null;
   let BASE_URL = explicitTestUrl;
@@ -216,7 +221,7 @@ export async function runBrowserBasicsSuite({
     console.log(`Using existing server at ${BASE_URL}`);
   }
 
-  const executablePath = resolveChromiumExecutablePath();
+  const executablePath = resolveChromiumExecutablePath(chromium);
   const browserLaunchStart = Date.now();
   const browser = await chromium.launch({
     executablePath,

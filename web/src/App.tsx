@@ -15,6 +15,7 @@ import { PlayerLifetimeStats, PlayerStatsService } from './services/PlayerStatsS
 import { PuzzleWorkerService } from './services/PuzzleWorkerService';
 import { useCloudSyncController } from './hooks/useCloudSyncController';
 import { CoopLoadSampleFn, useCoopSession } from './hooks/useCoopSession';
+import { useGameAnalytics } from './hooks/useGameAnalytics';
 import { useInfiniteZoomController } from './hooks/useInfiniteZoomController';
 import { useIsomorphicLayoutEffect, useLatest } from './hooks/useLatest';
 import { usePaintController } from './hooks/usePaintController';
@@ -42,6 +43,7 @@ import { GuidedGeminiHandoffModal } from './components/GuidedGeminiHandoffModal'
 import { LoadingOverlay } from './components/LoadingOverlay';
 import { ReplayControls } from './components/ReplayControls';
 import { OnboardingTutorial, TUTORIAL_STEPS } from './components/OnboardingTutorial';
+import { ErrorBoundary } from './components/ErrorBoundary';
 import { FeatureOfferBanner } from './components/FeatureOfferBanner';
 import { TargetSpotlightOverlay } from './components/TargetSpotlightOverlay';
 import { resolveReleaseChannel } from './version';
@@ -375,6 +377,7 @@ export const App: React.FC = () => {
       loadSampleForCoopRef.current ? loadSampleForCoopRef.current(...args) : Promise.resolve(),
     []
   );
+  const resetCoopUndoRedoHintRef = useRef<(() => void) | null>(null);
 
   const {
     coopRippleBuffer,
@@ -410,6 +413,7 @@ export const App: React.FC = () => {
     setPaintedRegionColors,
     setActiveColorId,
     setSnapshots,
+    onEpochAdvancedReset: () => resetCoopUndoRedoHintRef.current?.(),
   });
 
   const showCloudCoopUi = isCloudCoopUiEnabled() || Boolean(coopRoomCode);
@@ -743,7 +747,12 @@ export const App: React.FC = () => {
   useIsomorphicLayoutEffect(() => {
     clearUndoSubdivisionRef.current = clearUndoSubdivision;
     beforeSnapshotResetOrSwitchRef.current = handleBeforeSnapshotResetOrSwitch;
-  }, [clearUndoSubdivision, handleBeforeSnapshotResetOrSwitch]);
+    resetCoopUndoRedoHintRef.current = () => {
+      syncUndoStack([]);
+      syncRedoStack([]);
+      setHintRegionId(null);
+    };
+  }, [clearUndoSubdivision, handleBeforeSnapshotResetOrSwitch, syncUndoStack, syncRedoStack]);
 
   // 8. Session Restore Pipeline on Launch
   useSessionRestore({
@@ -791,6 +800,7 @@ export const App: React.FC = () => {
     activeSnapshotId,
     filledRegionCount: filledRegionIds.size,
     paintedRegionCount: paintedRegionColors.size,
+    paintedRegionColors,
     liveCoopRef,
     viewportRef,
     regionByIdRef,
@@ -815,6 +825,26 @@ export const App: React.FC = () => {
   const filledCount = filledRegionIds.size;
   const progressPercentage = computeProgressPercentage(filledCount, totalCount);
   const isCompleted = totalCount > 0 && filledCount >= totalCount;
+
+  useGameAnalytics({
+    enabled: settings.anonymousAnalyticsEnabled !== false,
+    isLoading,
+    activeSnapshotId,
+    activeSave,
+    puzzle,
+    filledCount,
+    totalCount,
+    progressPercentage,
+    isCompleted,
+    isFreeColorMode,
+    showSettings,
+    activeSettingsTab,
+    isPreviewMode,
+    isReplaying,
+    coopRoomCode,
+    isCoopSessionActive,
+    coopParticipantCount: coopParticipants.length,
+  });
   const {
     activeModel: activeInfiniteZoomModel,
     automatedProviderLabel: activeAutomatedProviderLabel,
@@ -1094,8 +1124,9 @@ export const App: React.FC = () => {
       />
 
       {/* Full Screen Interactive Canvas */}
-      <PuzzleCanvas
-        puzzle={puzzle}
+      <ErrorBoundary variant="overlay" fallbackTitle="Puzzle canvas encountered an error" onReset={handleResetView}>
+        <PuzzleCanvas
+          puzzle={puzzle}
         sourceImage={sourceImage}
         activeColorId={viewProps.canvasActiveColorId}
         filledRegionIds={displayedFilledRegionIds}
@@ -1166,7 +1197,8 @@ export const App: React.FC = () => {
         layerImages={liveLayerImages}
         onRegionSelectTap={handleRegionSelectTap}
         onRegionSelectDragAdd={handleRegionSelectDragAdd}
-      />
+        />
+      </ErrorBoundary>
 
       {/* Floating Action Controls (Undo, Redo, Replay, Zoom, Paint Mode) */}
       {viewProps.showActiveHud && (
@@ -1268,16 +1300,18 @@ export const App: React.FC = () => {
 
       {/* Custom Color Picker & Palette Options Popover */}
       {puzzle && (
-        <Suspense fallback={null}>
-          <ColorPickerPopover
-            isOpen={showPaletteOptions}
-            activeColor={viewProps.activePaletteColor}
-            onClose={handleClosePaletteOptions}
-            onAddCustomColor={handleAddCustomColor}
-            onUpdateColor={handleUpdateColor}
-            onApplyPresetPalette={handleApplyPresetPalette}
-          />
-        </Suspense>
+        <ErrorBoundary variant="overlay" fallbackTitle="Color picker temporarily unavailable" onReset={handleClosePaletteOptions}>
+          <Suspense fallback={null}>
+            <ColorPickerPopover
+              isOpen={showPaletteOptions}
+              activeColor={viewProps.activePaletteColor}
+              onClose={handleClosePaletteOptions}
+              onAddCustomColor={handleAddCustomColor}
+              onUpdateColor={handleUpdateColor}
+              onApplyPresetPalette={handleApplyPresetPalette}
+            />
+          </Suspense>
+        </ErrorBoundary>
       )}
 
       {/* Loading & Generation Pipeline Details Overlay */}
@@ -1292,8 +1326,9 @@ export const App: React.FC = () => {
       />
 
       {/* Settings Modal Sheet */}
-      <Suspense fallback={null}>
-        <SettingsModal
+      <ErrorBoundary variant="overlay" fallbackTitle="Settings temporarily unavailable" onReset={handleCloseSettings}>
+        <Suspense fallback={null}>
+          <SettingsModal
           isOpen={showSettings}
           onClose={handleCloseSettings}
           navigation={{
@@ -1361,7 +1396,8 @@ export const App: React.FC = () => {
             onSyncCloudProgress: handleSyncCloudProgress,
           }}
         />
-      </Suspense>
+        </Suspense>
+      </ErrorBoundary>
 
       <OnboardingTutorial
         isOpen={showTutorial}
@@ -1413,20 +1449,22 @@ export const App: React.FC = () => {
         onClearError={clearInfiniteZoomError}
       />
 
-      <GuidedGeminiHandoffModal
-        isOpen={Boolean(guidedHandoffSession) && !showSettings}
-        handoff={guidedHandoffSession?.handoff ?? null}
-        guidedAiApp={settings.guidedAiApp}
-        onChangeGuidedAiApp={(app) => handleUpdateSettings((prev) => ({ ...prev, guidedAiApp: app }))}
-        onOpenProviderSettings={handleOpenInfiniteZoomProviderSettings}
-        activeProviderLabel={activeAutomatedProviderLabel}
-        onRetryWithActiveProvider={handleRetryGuidedWithCurrentProvider}
-        fallbackReason={guidedHandoffSession?.fallbackReason ?? null}
-        isProcessing={Boolean(guidedHandoffSession?.isProcessing)}
-        errorMessage={guidedHandoffSession?.errorMessage ?? null}
-        onImageReceived={handleCompleteGuidedGeminiHandoff}
-        onCancel={handleCancelGuidedGeminiHandoff}
-      />
+      <ErrorBoundary variant="overlay" fallbackTitle="Guided AI handoff temporarily unavailable" onReset={handleCancelGuidedGeminiHandoff}>
+        <GuidedGeminiHandoffModal
+          isOpen={Boolean(guidedHandoffSession) && !showSettings}
+          handoff={guidedHandoffSession?.handoff ?? null}
+          guidedAiApp={settings.guidedAiApp}
+          onChangeGuidedAiApp={(app) => handleUpdateSettings((prev) => ({ ...prev, guidedAiApp: app }))}
+          onOpenProviderSettings={handleOpenInfiniteZoomProviderSettings}
+          activeProviderLabel={activeAutomatedProviderLabel}
+          onRetryWithActiveProvider={handleRetryGuidedWithCurrentProvider}
+          fallbackReason={guidedHandoffSession?.fallbackReason ?? null}
+          isProcessing={Boolean(guidedHandoffSession?.isProcessing)}
+          errorMessage={guidedHandoffSession?.errorMessage ?? null}
+          onImageReceived={handleCompleteGuidedGeminiHandoff}
+          onCancel={handleCancelGuidedGeminiHandoff}
+        />
+      </ErrorBoundary>
 
       {storageQuotaWarning && (
         <div

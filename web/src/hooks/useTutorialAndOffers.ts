@@ -4,6 +4,7 @@ import { resolveScopedBackupKey } from '../services/StorageNamespace';
 import { SafeLocalStore } from '../services/storage/SafeLocalStore';
 import { TUTORIAL_COMPLETED_KEY } from '../services/storage/StorageKeys';
 import { reportSwallowed } from '../services/telemetry';
+import { trackGameEvent } from '../services/GameAnalyticsService';
 import { NativeBridge } from '../services/NativeBridge';
 import {
   FEATURE_OFFERS,
@@ -287,6 +288,7 @@ export function useTutorialAndOffers(params: UseTutorialAndOffersParams) {
     FeatureOffersService.markOfferSeen('settings_hints_tip');
     SafeLocalStore.setScopedItem(TUTORIAL_COMPLETED_KEY, '1');
     NativeBridge.saveBackup(resolveScopedBackupKey(TUTORIAL_COMPLETED_KEY), '1');
+    trackGameEvent('tutorial_complete');
   }, [cleanupTutorialTransientModes]);
 
   useEffect(() => {

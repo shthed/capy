@@ -34,7 +34,7 @@ export async function runSanityChangelogTests({ vite, projectRoot, webPkgJson, l
     );
     const changelogPath = path.resolve(projectRoot, '..', 'CHANGELOG.md');
     assert.equal(fs.existsSync(changelogPath), true, 'CHANGELOG.md must exist at repository root');
-    const changelogText = fs.readFileSync(changelogPath, 'utf8');
+    const changelogText = fs.readFileSync(changelogPath, 'utf8').replace(/\r\n/g, '\n');
     assert.equal(
       changelogText.startsWith('### '),
       true,
@@ -1046,7 +1046,20 @@ export async function runSanityChangelogTests({ vite, projectRoot, webPkgJson, l
         /PROJECT\.md must link \.\/TESTING\.md/
       );
 
-      // 4. Legacy Epic issue ref fails when enforceEpicNaming: true
+      // 4. Default runSanityChecks allows modern focused GitHub issue links (retired EPIC-N enforcement),
+      // while explicit opt-in enforceEpicNaming: true still flags legacy Epic refs.
+      fs.writeFileSync(path.join(tmpStrictRepo, 'PROJECT.md'), strictProjectDoc, 'utf8');
+      const roadmapPath = path.join(tmpStrictRepo, 'ROADMAP.md');
+      const prevRoadmapDoc = fs.readFileSync(roadmapPath, 'utf8');
+      fs.writeFileSync(roadmapPath, '# Capy Paint Roadmap\n\nTracked in [#736](../../issues/736).\n', 'utf8');
+      runSanityChecks({
+        repoRoot: tmpStrictRepo,
+        requireProjectMd: true,
+        enforceChannelOrder: true,
+        enforcePrReadinessSpec: true,
+      });
+      fs.writeFileSync(roadmapPath, prevRoadmapDoc, 'utf8');
+
       fs.writeFileSync(
         path.join(tmpStrictRepo, 'PROJECT.md'),
         `${strictProjectDoc}See #` + '477\n',

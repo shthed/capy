@@ -9,6 +9,7 @@ internal class PlayGamesSnapshotDelegate(
     private val context: Context,
     private val cloudDirProvider: () -> File,
     private val onRequestPlayGamesSignIn: (() -> Unit)? = null,
+    private val onSignOutPlayGames: (() -> Unit)? = null,
     private val onSaveCloudSnapshot: ((String, String) -> Unit)? = null,
     private val onRequestCloudSnapshotPull: ((String) -> Unit)? = null,
     private val isPlayGamesConfiguredProvider: () -> Boolean = {
@@ -105,6 +106,30 @@ internal class PlayGamesSnapshotDelegate(
         Log.d(TAG, "Play Games v2 sign-in requested")
         onRequestPlayGamesSignIn?.invoke()
         return loadCachedPlayGamesProfileJson()
+    }
+
+    fun signOutPlayGames() {
+        try {
+            val prefs = context.getSharedPreferences(PLAY_GAMES_PREFS_NAME, Context.MODE_PRIVATE)
+            prefs.edit {
+                clear()
+            }
+        } catch (e: Exception) {
+            Log.w(TAG, "Failed clearing Play Games preferences during sign-out", e)
+        }
+        synchronized(BackupStorageDelegate.FILE_IO_LOCK) {
+            try {
+                val dir = cloudDirProvider()
+                if (dir.exists()) {
+                    dir.listFiles()?.forEach { child ->
+                        child.deleteRecursively()
+                    }
+                }
+            } catch (e: Exception) {
+                Log.w(TAG, "Failed clearing local Play Games cloud cache during sign-out", e)
+            }
+        }
+        onSignOutPlayGames?.invoke()
     }
 
     companion object {

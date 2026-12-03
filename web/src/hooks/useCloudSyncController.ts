@@ -18,6 +18,7 @@ import {
 import { StorageService } from '../services/StorageService';
 import { NativeBridge } from '../services/NativeBridge';
 import { reportSwallowed } from '../services/telemetry';
+import { trackGameEvent } from '../services/GameAnalyticsService';
 import {
   isAllowedSampleAssetPath,
   mergeProgressDeltas,
@@ -142,6 +143,7 @@ export interface ExecuteSingleSyncPassDeps {
   getValidRegionIds: () => ReadonlyMap<number, Region> | ReadonlySet<number>;
   isSnapshotTransitioning: () => boolean;
   getTransitionSeq?: () => number;
+  getAuthIdentity?: () => Pick<PlayerIdentity, 'isAuthenticated' | 'playerId'>;
   storage?: CloudSyncStorageAdapter;
   haptic?: (type: 'success', enabled: boolean) => void;
   now?: () => number;
@@ -156,6 +158,7 @@ export interface UseCloudSyncControllerOptions {
   activeSnapshotId: string | null;
   filledRegionCount: number;
   paintedRegionCount: number;
+  paintedRegionColors?: Map<number, number>;
   liveCoopRef: MutableRefObject<CoopLiveState>;
   viewportRef: MutableRefObject<CloudSyncViewport>;
   regionByIdRef: MutableRefObject<Map<number, Region>>;
@@ -214,9 +217,13 @@ export function resolveSyncErrorState(
 export function buildAutoSyncProgressKey(
   activeSnapshotId: string | null,
   filledRegionCount: number,
-  paintedRegionCount: number
+  paintedRegionCount: number,
+  paintedRevision?: number
 ): string {
   if (!activeSnapshotId) return '';
+  if (paintedRevision !== undefined && paintedRevision > 0) {
+    return `${activeSnapshotId}:${filledRegionCount}:${paintedRegionCount}:${paintedRevision}`;
+  }
   return `${activeSnapshotId}:${filledRegionCount}:${paintedRegionCount}`;
 }
 
@@ -696,9 +703,16 @@ export async function executeSingleSyncPass(
   const now = deps.now ?? (() => Date.now());
 
   const startState = deps.getLiveState();
+  const startIdentity = deps.getAuthIdentity?.();
   const startTransitionSeq = deps.getTransitionSeq?.() ?? 0;
   const startSnapshotId = startState.activeSnapshotId;
   const startSampleUri = resolveSnapshotSampleUri(startState.activeSave);
+  const hasSignedOutOrSwitchedAccount = (): boolean => {
+    if (!deps.getAuthIdentity || !startIdentity) return false;
+    const currentIdentity = deps.getAuthIdentity();
+    if (!currentIdentity.isAuthenticated) return true;
+    return Boolean(startIdentity.playerId && currentIdentity.playerId !== startIdentity.playerId);
+  };
 
   // 1. Flush active canvas state into local StorageService before full-library cloud sync
   flushActiveStateBeforeSync(startState, deps.getViewport(), storage);
@@ -706,6 +720,15 @@ export async function executeSingleSyncPass(
   // 2. Sync the entire Save Library with the active CloudProviderDriver
   const currentSnapshots = storage.loadSnapshots();
   const libSummary = await deps.cloudSave.syncFullLibrary(currentSnapshots);
+  if (hasSignedOutOrSwitchedAccount()) {
+    return {
+      addedFromCloud: 0,
+      syncedAt: now(),
+      uploadedCount: 0,
+      downloadedCount: 0,
+      backend: libSummary.cloudBackend,
+    };
+  }
 
   // 3. Also sync the active slot envelope if the snapshot still exists locally
   const { slotAdded, slotMergedDelta, pushedSlotEpoch } = await syncActiveSlotEnvelope({
@@ -716,6 +739,15 @@ export async function executeSingleSyncPass(
     startSampleUri,
     now,
   });
+  if (hasSignedOutOrSwitchedAccount()) {
+    return {
+      addedFromCloud: 0,
+      syncedAt: now(),
+      uploadedCount: 0,
+      downloadedCount: 0,
+      backend: libSummary.cloudBackend,
+    };
+  }
 
   const refreshedSnapshots = storage.loadSnapshots();
   deps.applySnapshots(refreshedSnapshots);
@@ -845,8 +877,11 @@ export function useCloudSyncController(
   const cloudSyncControllerRef = useRef<CoalescedSyncController<CloudSyncUiSummary> | null>(null);
   const autoCloudSyncSchedulerRef = useRef<AutoCloudSyncScheduler | null>(null);
   const lastAutoSyncProgressKeyRef = useRef<string>('');
+  const lastPaintedMapRef = useRef<Map<number, number> | undefined>(undefined);
+  const paintedColorRevRef = useRef<number>(0);
   const hasAttemptedStartupSignInRef = useRef(false);
   const lastAutoSyncedPlayerIdRef = useRef<string | null>(null);
+  const analyticsCloudSyncReportedRef = useRef(false);
 
   const [cloudSyncStatus, setCloudSyncStatus] = useState<CloudSyncLiveStatus>(() =>
     isNavigatorOffline() ? 'offline' : 'idle'
@@ -887,6 +922,7 @@ export function useCloudSyncController(
         },
         isSnapshotTransitioning: () => opts.snapshotTransitioningRef.current,
         getTransitionSeq: () => opts.snapshotTransitionSeqRef.current,
+        getAuthIdentity: () => auth.getCurrentIdentity(),
         applySnapshots: (refreshed) => {
           opts.setSnapshots(refreshed);
         },
@@ -915,22 +951,42 @@ export function useCloudSyncController(
       });
     };
 
+    const startIdentity = auth.getCurrentIdentity();
     setCloudSyncStatus('syncing');
     setLastCloudSyncError(null);
     try {
       const result = await controller.run(runPass);
+      const currentIdentity = auth.getCurrentIdentity();
+      if (
+        !currentIdentity.isAuthenticated ||
+        (startIdentity.playerId && currentIdentity.playerId !== startIdentity.playerId)
+      ) {
+        setLastCloudSyncError(null);
+        setCloudSyncStatus(isNavigatorOffline() ? 'offline' : 'idle');
+        return null;
+      }
       if (result) {
         autoCloudSyncSchedulerRef.current?.markSynced(result.syncedAt);
+        if (!analyticsCloudSyncReportedRef.current) {
+          analyticsCloudSyncReportedRef.current = true;
+          const provider = currentIdentity.provider || 'cloud';
+          trackGameEvent('cloud_sync_connect', { contextPrimary: provider });
+        }
       }
       setCloudSyncStatus(resolvePostSyncStatus(Boolean(result), isNavigatorOffline()));
       return result;
     } catch (err) {
+      if (!auth.getCurrentIdentity().isAuthenticated) {
+        setLastCloudSyncError(null);
+        setCloudSyncStatus(isNavigatorOffline() ? 'offline' : 'idle');
+        return null;
+      }
       const { status, errorMessage } = resolveSyncErrorState(err, isNavigatorOffline());
       setLastCloudSyncError(errorMessage);
       setCloudSyncStatus(status);
       throw err;
     }
-  }, [cloudSave, optionsRef]);
+  }, [cloudSave, auth, optionsRef]);
 
   // Forward Web OAuth PKCE popup callbacks immediately if this window is an OAuth redirect popup
   useEffect(() => {
@@ -943,8 +999,15 @@ export function useCloudSyncController(
   }, []);
 
   // Automatically sync when Android Play Games SnapshotsClient delivers a non-blob remote cloud snapshot
-  const { showCloudCoopUi, isLoading, puzzle, activeSnapshotId, filledRegionCount, paintedRegionCount } =
-    options;
+  const {
+    showCloudCoopUi,
+    isLoading,
+    puzzle,
+    activeSnapshotId,
+    filledRegionCount,
+    paintedRegionCount,
+    paintedRegionColors,
+  } = options;
 
   useEffect(() => {
     if (!showCloudCoopUi) return;
@@ -1018,10 +1081,20 @@ export function useCloudSyncController(
   // Notify debounced auto-sync scheduler whenever local puzzle progress mutates
   useEffect(() => {
     if (!showCloudCoopUi || isLoading || !activeSnapshotId) return;
+    if (paintedRegionColors !== undefined) {
+      if (
+        lastPaintedMapRef.current !== undefined &&
+        lastPaintedMapRef.current !== paintedRegionColors
+      ) {
+        paintedColorRevRef.current += 1;
+      }
+      lastPaintedMapRef.current = paintedRegionColors;
+    }
     const progressKey = buildAutoSyncProgressKey(
       activeSnapshotId,
       filledRegionCount,
-      paintedRegionCount
+      paintedRegionCount,
+      paintedColorRevRef.current
     );
     if (!lastAutoSyncProgressKeyRef.current) {
       lastAutoSyncProgressKeyRef.current = progressKey;
@@ -1031,7 +1104,14 @@ export function useCloudSyncController(
       lastAutoSyncProgressKeyRef.current = progressKey;
       autoCloudSyncSchedulerRef.current?.notifyLocalMutation();
     }
-  }, [showCloudCoopUi, isLoading, activeSnapshotId, filledRegionCount, paintedRegionCount]);
+  }, [
+    showCloudCoopUi,
+    isLoading,
+    activeSnapshotId,
+    filledRegionCount,
+    paintedRegionCount,
+    paintedRegionColors,
+  ]);
 
   // Automatically attempt Google / Play Games / Microsoft / Apple sign-in on startup and sync saves once puzzle is ready
   useEffect(() => {

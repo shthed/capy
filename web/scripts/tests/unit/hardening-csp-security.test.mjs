@@ -20,7 +20,7 @@ function extractInlineScriptHashes(htmlContent) {
     if (/\btype\s*=\s*(?:["']application\/ld\+json["']|application\/ld\+json(?:\s|$))/i.test(attrs)) {
       continue;
     }
-    const body = match[2];
+    const body = match[2].replace(/\r\n/g, '\n');
     if (!body || body.trim().length === 0) continue;
     const digest = crypto.createHash('sha256').update(body, 'utf8').digest('base64');
     hashes.push(`'sha256-${digest}'`);
@@ -89,6 +89,26 @@ export async function runHardeningCspSecurityTests(vite) {
       scriptSrc.includes('https://js.puter.com/v2/'),
       true,
       'Web CSP script-src must allow https://js.puter.com/v2/ for opt-in Web Puter.js Nano Banana'
+    );
+    assert.equal(
+      scriptSrc.includes('https://static.cloudflareinsights.com/beacon.min.js'),
+      true,
+      'Web CSP script-src must narrow Cloudflare Web Analytics RUM allowance to https://static.cloudflareinsights.com/beacon.min.js'
+    );
+    assert.equal(
+      scriptSrc.includes('https://static.cloudflareinsights.com'),
+      false,
+      'Web CSP script-src must NOT allow the broad https://static.cloudflareinsights.com origin'
+    );
+    assert.equal(
+      scriptSrc.includes('https://www.googletagmanager.com/gtag/js'),
+      true,
+      'Web CSP script-src must narrow GA4 script allowance to https://www.googletagmanager.com/gtag/js'
+    );
+    assert.equal(
+      scriptSrc.includes('https://www.googletagmanager.com'),
+      false,
+      'Web CSP script-src must NOT allow the broad https://www.googletagmanager.com origin'
     );
     assert.equal(
       scriptSrc.includes('https://accounts.google.com'),
@@ -169,6 +189,9 @@ export async function runHardeningCspSecurityTests(vite) {
       'https://api.puter.com',
       'https://puter.com',
       'https://*.puter.com',
+      'https://region2.google-analytics.com',
+      'https://*.google-analytics.com',
+      'https://cloudflareinsights.com',
       'wss://capypaint.com',
       'wss://*.capypaint.com',
     ]) {
@@ -263,6 +286,26 @@ export async function runHardeningCspSecurityTests(vite) {
       true,
       'buildMetaCspPolicy script-src must include https://js.puter.com/v2/'
     );
+    assert.equal(
+      builtScriptSrc.includes('https://static.cloudflareinsights.com/beacon.min.js'),
+      true,
+      'buildMetaCspPolicy script-src must narrow Cloudflare RUM allowance to https://static.cloudflareinsights.com/beacon.min.js'
+    );
+    assert.equal(
+      builtScriptSrc.includes('https://static.cloudflareinsights.com'),
+      false,
+      'buildMetaCspPolicy script-src must NOT allow the broad https://static.cloudflareinsights.com origin'
+    );
+    assert.equal(
+      builtScriptSrc.includes('https://www.googletagmanager.com/gtag/js'),
+      true,
+      'buildMetaCspPolicy script-src must narrow GA4 allowance to https://www.googletagmanager.com/gtag/js'
+    );
+    assert.equal(
+      builtScriptSrc.includes('https://www.googletagmanager.com'),
+      false,
+      'buildMetaCspPolicy script-src must NOT allow the broad https://www.googletagmanager.com origin'
+    );
     for (const required of [
       'https://generativelanguage.googleapis.com',
       'https://openrouter.ai',
@@ -323,10 +366,23 @@ export async function runHardeningCspSecurityTests(vite) {
         `Android WEBVIEW_CONTENT_SECURITY_POLICY connect-src must allow ${required}`
       );
     }
+    const androidScriptSrc = androidDirectives.get('script-src') || [];
+    for (const h of [...indexHashes, ...notFoundHashes]) {
+      assert.equal(
+        androidScriptSrc.includes(h),
+        true,
+        `Android WEBVIEW_CONTENT_SECURITY_POLICY script-src missing inline HTML hash ${h}`
+      );
+    }
     assert.equal(
       androidCsp.includes('puter.com'),
       false,
       'Android WEBVIEW_CONTENT_SECURITY_POLICY must NEVER allow js.puter.com or puter.com'
+    );
+    assert.equal(
+      androidCsp.includes('googletagmanager.com') || androidCsp.includes('google-analytics.com'),
+      false,
+      'Android WEBVIEW_CONTENT_SECURITY_POLICY must NEVER allow Google Analytics origins'
     );
 
     // Verify Worker API_SECURITY_HEADERS includes strict CSP and www redirect sets HSTS + nosniff

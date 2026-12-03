@@ -4,7 +4,7 @@ import {
   MAX_SUBDIVIDE_TARGET_REGIONS,
   type MaskedSubdivisionResult,
   type SubdivideMaskedRegionParams,
-} from '../engine/MaskedRegionSubdivider';
+} from '../engine/MaskedLayerComposer';
 
 export interface WorkerPuzzlePayload {
   width: number;
@@ -349,7 +349,10 @@ export class PuzzleWorkerService {
         const height = sourceCanvas.height;
         const ctx =
           sourceCanvas.getContext('2d', { willReadFrequently: true }) ||
-          sourceCanvas.getContext('2d')!;
+          sourceCanvas.getContext('2d');
+        if (!ctx) {
+          throw new Error('CANVAS_2D_CONTEXT_UNAVAILABLE');
+        }
         const imgData = ctx.getImageData(0, 0, width, height);
         const rgbaBuffer = imgData.data.buffer;
 

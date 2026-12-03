@@ -1,4 +1,5 @@
 import { base64ToUint8, uint8ToBase64 } from '../utils/base64';
+import { reportSwallowed } from './telemetry';
 
 export type HapticType = 'tick' | 'success' | 'warning' | 'error';
 
@@ -19,6 +20,7 @@ interface CapyAndroidInterface {
   requestCloudSnapshotPull?: (slotKey: string) => boolean;
   isPlayGamesConfigured?: () => boolean;
   signInPlayGames?: () => string | null;
+  signOutPlayGames?: () => void;
   shareImage?: (title: string, dataUrl: string) => void;
   shareTextLink?: (title: string, url: string) => void;
   shareFile?: (title: string, fileName: string, mimeType: string, base64Data: string) => void;
@@ -755,9 +757,14 @@ export class NativeBridgeService {
     }
 
     if (typeof window !== 'undefined' && window.CapyAndroid?.shareFile) {
-      const bytes = new Uint8Array(await blob.arrayBuffer());
-      window.CapyAndroid.shareFile(title, fileName, mimeType, uint8ToBase64(bytes));
-      return;
+      try {
+        const bytes = new Uint8Array(await blob.arrayBuffer());
+        window.CapyAndroid.shareFile(title, fileName, mimeType, uint8ToBase64(bytes));
+        return;
+      } catch (err) {
+        reportSwallowed('NativeBridge.exportOrShareFile.shareFile', err, { fileName, mimeType });
+        throw err;
+      }
     }
 
     if (
@@ -765,9 +772,14 @@ export class NativeBridgeService {
       window.CapyAndroid?.shareImage &&
       (mimeType === 'image/png' || mimeType === 'image/jpeg' || mimeType === 'image/webp')
     ) {
-      const bytes = new Uint8Array(await blob.arrayBuffer());
-      window.CapyAndroid.shareImage(title, `data:${mimeType};base64,${uint8ToBase64(bytes)}`);
-      return;
+      try {
+        const bytes = new Uint8Array(await blob.arrayBuffer());
+        window.CapyAndroid.shareImage(title, `data:${mimeType};base64,${uint8ToBase64(bytes)}`);
+        return;
+      } catch (err) {
+        reportSwallowed('NativeBridge.exportOrShareFile.shareImage', err, { fileName, mimeType });
+        throw err;
+      }
     }
 
     if (typeof document !== 'undefined') {
@@ -775,9 +787,22 @@ export class NativeBridgeService {
       const a = document.createElement('a');
       a.href = url;
       a.download = fileName;
-      document.body.appendChild(a);
-      a.click();
-      document.body.removeChild(a);
+      try {
+        if (document.body) {
+          document.body.appendChild(a);
+          a.click();
+          if (a.parentNode) {
+            a.parentNode.removeChild(a);
+          }
+        }
+      } catch (err) {
+        if (a.parentNode) {
+          a.parentNode.removeChild(a);
+        }
+        URL.revokeObjectURL(url);
+        reportSwallowed('NativeBridge.exportOrShareFile.download', err, { fileName, mimeType });
+        throw err;
+      }
       setTimeout(() => URL.revokeObjectURL(url), 1500);
     }
   }
@@ -1181,6 +1206,15 @@ export class NativeBridgeService {
     return null;
   }
 
+  signOutPlayGames(): void {
+    if (typeof window === 'undefined') return;
+    try {
+      window.CapyAndroid?.signOutPlayGames?.();
+    } catch (err) {
+      reportSwallowed('NativeBridge.signOutPlayGames', err);
+    }
+  }
+
   saveCloudSnapshot(slotKey: string, payloadJson: string): boolean {
     if (typeof window === 'undefined' || !slotKey || typeof payloadJson !== 'string') return false;
     try {
@@ -1317,15 +1351,33 @@ export class NativeBridgeService {
         window.CapyAndroid.shareTextLink(title, safeUrl);
         return 'shared';
       }
-      if (typeof navigator !== 'undefined' && navigator.share) {
+      const ua = typeof navigator !== 'undefined' ? navigator.userAgent || '' : '';
+      const isMobileUa = /Android|webOS|iPhone|iPad|iPod|BlackBerry|IEMobile|Opera Mini/i.test(ua);
+      if (isMobileUa && typeof navigator !== 'undefined' && navigator.share) {
         await navigator.share({ title, url: safeUrl });
+        if (navigator.clipboard?.writeText) {
+          await navigator.clipboard.writeText(safeUrl).catch(() => {});
+        }
         return 'shared';
       }
     } catch {
       // Fall through to clipboard copy if user dismissed or Web Share unavailable
     }
     if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
-      await navigator.clipboard.writeText(safeUrl);
+      try {
+        await navigator.clipboard.writeText(safeUrl);
+        return 'copied';
+      } catch {
+        // Fall through to Web Share fallback when clipboard write fails or lacks focus
+      }
+    }
+    if (typeof navigator !== 'undefined' && navigator.share) {
+      try {
+        await navigator.share({ title, url: safeUrl });
+        return 'shared';
+      } catch {
+        // Ignore dismissed or blocked desktop Web Share sheet
+      }
     }
     return 'copied';
   }

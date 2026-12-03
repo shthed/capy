@@ -67,7 +67,7 @@ export function extractInlineScriptHashes(htmlContent: string): string[] {
     if (/\btype\s*=\s*(?:["']application\/ld\+json["']|application\/ld\+json(?:\s|$))/i.test(attrs)) {
       continue;
     }
-    const body = match[2];
+    const body = match[2].replace(/\r\n/g, '\n');
     if (!body || body.trim().length === 0) continue;
     const digest = crypto.createHash('sha256').update(body, 'utf8').digest('base64');
     const token = `'sha256-${digest}'`;
@@ -91,6 +91,9 @@ export function buildMetaCspPolicy(htmlContent: string): string {
     ...scriptHashes,
     'https://accounts.google.com/gsi/client',
     'https://js.puter.com/v2/',
+    'https://static.cloudflareinsights.com/beacon.min.js',
+    'https://static.cloudflareinsights.com/beacon.min.js/',
+    'https://www.googletagmanager.com/gtag/js',
   ];
   return [
     "default-src 'self'",
@@ -99,7 +102,7 @@ export function buildMetaCspPolicy(htmlContent: string): string {
     "style-src 'self' 'unsafe-inline' https://accounts.google.com",
     "img-src 'self' data: blob: https://*.googleusercontent.com https://*.puter.com",
     "font-src 'self' data:",
-    "connect-src 'self' data: blob: https://capypaint.com https://paint.capyboop.com https://www.googleapis.com https://oauth2.googleapis.com https://accounts.google.com https://generativelanguage.googleapis.com https://openrouter.ai https://api.openai.com https://api.x.ai https://api.puter.com https://puter.com https://*.puter.com https://graph.microsoft.com https://login.microsoftonline.com wss://capypaint.com wss://*.capypaint.com wss://paint.capyboop.com",
+    "connect-src 'self' data: blob: https://capypaint.com https://paint.capyboop.com https://www.googleapis.com https://oauth2.googleapis.com https://accounts.google.com https://www.google-analytics.com https://region1.google-analytics.com https://region2.google-analytics.com https://*.google-analytics.com https://analytics.google.com https://cloudflareinsights.com https://generativelanguage.googleapis.com https://openrouter.ai https://api.openai.com https://api.x.ai https://api.puter.com https://puter.com https://*.puter.com https://graph.microsoft.com https://login.microsoftonline.com wss://capypaint.com wss://*.capypaint.com wss://paint.capyboop.com",
     "worker-src 'self' blob:",
     'frame-src https://accounts.google.com https://puter.com https://*.puter.com',
     "manifest-src 'self'",

@@ -230,6 +230,9 @@ class MainActivity : ComponentActivity() {
                     requestPlayGamesSignIn()
                 }
             },
+            onSignOutPlayGames = {
+                lastKnownRemotePayloads.clear()
+            },
             onSaveCloudSnapshot = { slotKey, payloadJson ->
                 runOnActiveUiThread {
                     pushSnapshotToPlayGames(slotKey, payloadJson)
@@ -422,7 +425,7 @@ class MainActivity : ComponentActivity() {
                     super.onPageStarted(view, url, favicon)
                     if (view !== webView) return
                     isPageLoaded = false
-                    bridge.setModalOpen(false)
+                    bridge.resetModalState()
                     isTrustedPageLoaded = CapyAndroidBridge.isTrustedPageUrl(url)
                 }
 
@@ -1353,6 +1356,9 @@ class MainActivity : ComponentActivity() {
                             } catch (_: Exception) {
                                 // Ignore cleanup error
                             }
+                            runOnActiveUiThread {
+                                deliverCloudSnapshotErrorToWebView(slotKey, "PLAY_GAMES_SNAPSHOT_READ_FAILED")
+                            }
                         },
                     ) {
                         try {
@@ -1364,6 +1370,10 @@ class MainActivity : ComponentActivity() {
                                 bridge.saveLocalCloudSnapshotOnly(slotKey, payloadJson)
                                 runOnActiveUiThread {
                                     deliverCloudSnapshotToWebView(slotKey, payloadJson)
+                                }
+                            } else {
+                                runOnActiveUiThread {
+                                    deliverCloudSnapshotErrorToWebView(slotKey, "PLAY_GAMES_SNAPSHOT_READ_FAILED")
                                 }
                             }
                         } catch (e: Exception) {
@@ -1378,6 +1388,8 @@ class MainActivity : ComponentActivity() {
                             }
                         }
                     }
+                } else {
+                    deliverCloudSnapshotErrorToWebView(slotKey, "PLAY_GAMES_SNAPSHOT_READ_FAILED")
                 }
             }.addOnFailureListener { err ->
                 Log.d(TAG, "No existing Play Games snapshot found for '$safeSlot'", err)

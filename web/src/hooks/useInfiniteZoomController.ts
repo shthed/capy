@@ -20,6 +20,7 @@ import {
 import { NativeBridge } from '../services/NativeBridge';
 import { PuzzleWorkerService } from '../services/PuzzleWorkerService';
 import { reportSwallowed } from '../services/telemetry';
+import { trackGameEvent } from '../services/GameAnalyticsService';
 import { FeatureOfferId } from '../services/FeatureOffersService';
 import { TutorialTriedActions } from '../components/OnboardingTutorial';
 import {
@@ -563,6 +564,7 @@ export function useInfiniteZoomController(params: UseInfiniteZoomControllerParam
         clearGuidedSession();
         clearInfiniteZoomError();
         seq = ++infiniteZoomOpSeqRef.current;
+        trackGameEvent('infinite_zoom_trigger', { contextPrimary: settingsRef.current.infiniteZoomProvider, contextSecondary: errorScope });
       }
       const controller = new AbortController();
       abortControllerRef.current = controller;

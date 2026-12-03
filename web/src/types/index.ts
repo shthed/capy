@@ -255,6 +255,7 @@ export interface UserSettings {
   textScale: number;
   uiScale: number;
   detailedLoadingProgress: boolean;
+  anonymousAnalyticsEnabled: boolean;
   infiniteZoomProvider: InfiniteZoomProviderMode;
   nanoBananaModel: NanoBananaModelId;
   nanoBananaResolution: NanoBananaResolution;

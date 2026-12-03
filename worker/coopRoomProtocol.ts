@@ -130,23 +130,43 @@ const ALLOWED_EXACT_RELAY_HOSTS = new Set<string>([
   'appassets.androidplatform.net',
 ]);
 
+export function parseStrictOrigin(originHeader: string | null | undefined): string | null {
+  if (typeof originHeader !== 'string') return null;
+  const trimmed = originHeader.trim();
+  if (!trimmed || trimmed.includes('\\') || /[\u0000-\u001F\u007F]/.test(trimmed)) {
+    return null;
+  }
+  try {
+    const parsed = new URL(trimmed);
+    if (
+      (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') ||
+      parsed.username !== '' ||
+      parsed.password !== '' ||
+      parsed.origin === 'null' ||
+      parsed.origin.toLowerCase() !== trimmed.toLowerCase() ||
+      parsed.pathname !== '/' ||
+      parsed.search !== '' ||
+      parsed.hash !== ''
+    ) {
+      return null;
+    }
+    return parsed.origin;
+  } catch {
+    return null;
+  }
+}
+
 export function isAllowedRelayOrigin(
   originHeader: string | null | undefined,
   extraOriginsCsv?: string | null,
   allowLocalhostOrigins: boolean = true
 ): boolean {
-  if (!originHeader || originHeader.trim().length === 0) {
-    return false;
-  }
-  const trimmed = originHeader.trim();
-  if (/[\u0000-\u001F\u007F]/.test(trimmed)) {
+  const canonicalOrigin = parseStrictOrigin(originHeader);
+  if (!canonicalOrigin) {
     return false;
   }
   try {
-    const parsed = new URL(trimmed);
-    if (parsed.username !== '' || parsed.password !== '') {
-      return false;
-    }
+    const parsed = new URL(canonicalOrigin);
     const protocol = parsed.protocol.toLowerCase();
     const hostname = parsed.hostname.toLowerCase();
 

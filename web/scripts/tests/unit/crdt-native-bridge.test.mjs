@@ -510,5 +510,57 @@ export async function runCrdtNativeBridgeTests({ vite, projectRoot, logUnitStart
         globalThis.window = prevWindow;
       }
     }
+    {
+      const { NativeBridge } = await vite.ssrLoadModule('/src/services/NativeBridge.ts');
+      const prevWinShare = globalThis.window;
+      const prevNavShare = globalThis.navigator;
+      try {
+        globalThis.window = {};
+        let shareCalled = 0;
+        let copiedText = '';
+        Object.defineProperty(globalThis, 'navigator', {
+          value: {
+            userAgent: 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) Chrome/131.0',
+            clipboard: {
+              writeText: async (text) => {
+                copiedText = text;
+              },
+            },
+            share: async () => {
+              shareCalled += 1;
+            },
+          },
+          configurable: true,
+          writable: true,
+        });
+        const desktopRes = await NativeBridge.shareTextLink(
+          'Invite',
+          'https://capypaint.com/#c=TEST'
+        );
+        assert.equal(desktopRes, 'copied');
+        assert.equal(copiedText, 'https://capypaint.com/#c=TEST');
+        assert.equal(shareCalled, 0, 'Desktop shareTextLink must prefer clipboard without invoking Web Share');
+
+        globalThis.navigator.clipboard.writeText = async () => {
+          throw new Error('NotAllowedError');
+        };
+        const fallbackRes = await NativeBridge.shareTextLink(
+          'Invite',
+          'https://capypaint.com/#c=TEST'
+        );
+        assert.equal(fallbackRes, 'shared');
+        assert.equal(shareCalled, 1, 'Desktop shareTextLink must fall back to Web Share if clipboard fails');
+      } finally {
+        if (prevWinShare === undefined) delete globalThis.window;
+        else globalThis.window = prevWinShare;
+        if (prevNavShare !== undefined) {
+          Object.defineProperty(globalThis, 'navigator', {
+            value: prevNavShare,
+            configurable: true,
+            writable: true,
+          });
+        }
+      }
+    }
     logUnitPass('CRDT resetEpoch anti-resurrection, >180 KB Play Games pgblob chunking & NativeBridge guards verified.');
 }

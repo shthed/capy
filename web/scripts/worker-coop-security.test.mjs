@@ -118,6 +118,55 @@ export async function runWorkerCoopSecurityTests(vite) {
       true
     );
 
+    // Canonical strict origin validation (parseStrictOrigin / isAllowedRelayOrigin)
+    for (const allowedOrigin of [
+      'https://capypaint.com',
+      'https://www.capypaint.com',
+      'https://paint.capyboop.com',
+      'https://shthed.github.io',
+      'https://capyboop.github.io',
+    ]) {
+      assert.equal(
+        protoMod.isAllowedRelayOrigin(allowedOrigin),
+        true,
+        `Relay origin ${allowedOrigin} must be allowed`
+      );
+    }
+    for (const rejectedOrigin of [
+      'https://capypaint.com/path',
+      'https://capypaint.com?query=1',
+      'https://capypaint.com\\@evil.com',
+      'https://user:pass@capypaint.com',
+      'http://capypaint.com',
+      'https://evil.example',
+      'not-a-url',
+    ]) {
+      assert.equal(
+        protoMod.isAllowedRelayOrigin(rejectedOrigin),
+        false,
+        `Non-canonical or untrusted relay origin ${rejectedOrigin} must be rejected`
+      );
+    }
+    for (const malformedOrigin of [
+      'https://capypaint.com/path',
+      'https://capypaint.com?query=1',
+      'https://capypaint.com\\@evil.com',
+      'https://user:pass@capypaint.com',
+      'ftp://capypaint.com',
+      'not-a-url',
+    ]) {
+      assert.equal(
+        protoMod.parseStrictOrigin(malformedOrigin),
+        null,
+        `parseStrictOrigin must return null for ${malformedOrigin}`
+      );
+    }
+    assert.equal(
+      protoMod.parseStrictOrigin('http://capypaint.com'),
+      'http://capypaint.com',
+      'parseStrictOrigin preserves canonical http origin while isAllowedRelayOrigin rejects non-HTTPS prod origins'
+    );
+
     // Malformed frames across every type in the validator table
     const malformedCases = [
       {

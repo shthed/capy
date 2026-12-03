@@ -10,6 +10,22 @@ import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { parseYaml } from './yamlParser.mjs';
 
+function resolveBashExecutable() {
+  if (process.platform === 'win32') {
+    const candidates = [
+      path.join(process.env.ProgramFiles || 'C:\\Program Files', 'Git', 'bin', 'bash.exe'),
+      path.join(process.env['ProgramFiles(x86)'] || 'C:\\Program Files (x86)', 'Git', 'bin', 'bash.exe'),
+      path.join(process.env.LOCALAPPDATA || '', 'Programs', 'Git', 'bin', 'bash.exe'),
+    ].filter(Boolean);
+    for (const candidate of candidates) {
+      if (fs.existsSync(candidate)) {
+        return candidate;
+      }
+    }
+  }
+  return 'bash';
+}
+
 export async function runRebrandPersonaTests({ projectRoot, logUnitStart, logUnitPass }) {
     logUnitStart('Testing rebrand-persona.mjs clean-room export, content transforms & zero-leak checks...');
     const {
@@ -88,15 +104,74 @@ export async function runRebrandPersonaTests({ projectRoot, logUnitStart, logUni
       fs.writeFileSync(path.join(tmpLeakCheck, 'ok.yml'), 'if: actor != "dependabot[bot]"\n', 'utf8');
       assert.equal(assertZeroSourcePersonaLeak(tmpLeakCheck), 1);
       const symlinkCliPath = path.join(tmpLeakCheck, 'rebrand-link.mjs');
-      fs.symlinkSync(path.resolve(projectRoot, 'scripts/rebrand-persona.mjs'), symlinkCliPath);
-      const symlinkOut = execFileSync(process.execPath, [symlinkCliPath, '--verify-clean', tmpLeakCheck], {
-        encoding: 'utf8',
-      });
-      assert.equal(symlinkOut.includes('Verified 1 clean files'), true);
+      let symlinkCreated = false;
+      try {
+        fs.symlinkSync(path.resolve(projectRoot, 'scripts/rebrand-persona.mjs'), symlinkCliPath);
+        symlinkCreated = true;
+      } catch (err) {
+        if (!(process.platform === 'win32' && err?.code === 'EPERM')) {
+          throw err;
+        }
+      }
+      if (symlinkCreated) {
+        const symlinkOut = execFileSync(process.execPath, [symlinkCliPath, '--verify-clean', tmpLeakCheck], {
+          encoding: 'utf8',
+        });
+        assert.equal(symlinkOut.includes('Verified 1 clean files'), true);
+      }
       fs.writeFileSync(path.join(tmpLeakCheck, 'leak.md'), 'See sync-beta-from-main workflow\n', 'utf8');
       assert.throws(() => assertZeroSourcePersonaLeak(tmpLeakCheck), /Forbidden persona token/);
     } finally {
       fs.rmSync(tmpLeakCheck, { recursive: true, force: true });
+    }
+    const tmpBinaryAssetCheck = fs.mkdtempSync(path.join(os.tmpdir(), 'capy-bin-leak-check-'));
+    try {
+      const assetsDir = path.join(tmpBinaryAssetCheck, 'assets');
+      fs.mkdirSync(assetsDir, { recursive: true });
+      fs.writeFileSync(
+        path.join(assetsDir, 'sample_saves.capy'),
+        Buffer.concat([Buffer.from([0x1f, 0x8b, 0x08, 0x00]), Buffer.from('CODeX', 'latin1')])
+      );
+      fs.writeFileSync(path.join(assetsDir, 'ok.png'), Buffer.from('binary shthed bytes', 'latin1'));
+      fs.writeFileSync(path.join(assetsDir, 'art.webp'), Buffer.from('binary copilot bytes', 'latin1'));
+      assert.equal(assertZeroSourcePersonaLeak(tmpBinaryAssetCheck), 3);
+
+      const badSvgPath = path.join(assetsDir, 'icon.svg');
+      fs.writeFileSync(badSvgPath, '<svg><!-- CODeX --></svg>\n', 'utf8');
+      assert.throws(
+        () => assertZeroSourcePersonaLeak(tmpBinaryAssetCheck),
+        /Forbidden persona token "CODeX" leaked in assets\/icon\.svg/
+      );
+      fs.rmSync(badSvgPath, { force: true });
+
+      const badCapyPath = path.join(assetsDir, 'codex-bundle.capy');
+      fs.writeFileSync(badCapyPath, Buffer.from([0x01, 0x02, 0x03]));
+      assert.throws(
+        () => assertZeroSourcePersonaLeak(tmpBinaryAssetCheck),
+        /Forbidden persona token "codex" leaked in path assets\/codex-bundle\.capy/
+      );
+    } finally {
+      fs.rmSync(tmpBinaryAssetCheck, { recursive: true, force: true });
+    }
+    const tmpGeneratedWwwSrc = fs.mkdtempSync(path.join(os.tmpdir(), 'capy-www-src-'));
+    const tmpGeneratedWwwStage = fs.mkdtempSync(path.join(os.tmpdir(), 'capy-www-stage-'));
+    try {
+      fs.writeFileSync(path.join(tmpGeneratedWwwSrc, 'README.md'), 'Public readme\n', 'utf8');
+      const androidWwwDir = path.join(tmpGeneratedWwwSrc, 'app/src/main/assets/www/assets');
+      fs.mkdirSync(androidWwwDir, { recursive: true });
+      fs.writeFileSync(path.join(androidWwwDir, 'bundle.js'), '// generated shthed artifact\n', 'utf8');
+      const wwwSkipStats = exportCleanPersonaStage({
+        repoRoot: tmpGeneratedWwwSrc,
+        stageDir: tmpGeneratedWwwStage,
+      });
+      assert.equal(wwwSkipStats.filesCopied, 1);
+      assert.equal(
+        fs.existsSync(path.join(tmpGeneratedWwwStage, 'app/src/main/assets/www')),
+        false
+      );
+    } finally {
+      fs.rmSync(tmpGeneratedWwwSrc, { recursive: true, force: true });
+      fs.rmSync(tmpGeneratedWwwStage, { recursive: true, force: true });
     }
     const tmpCleanStage = fs.mkdtempSync(path.join(os.tmpdir(), 'capy-clean-stage-'));
     const stagedNodeModules = path.join(tmpCleanStage, 'web/node_modules');
@@ -610,11 +685,26 @@ export async function runRebrandPersonaTests({ projectRoot, logUnitStart, logUni
       }
       const srcNodeModules = path.join(projectRoot, 'node_modules');
       if (fs.existsSync(srcNodeModules)) {
-        fs.symlinkSync(srcNodeModules, stagedNodeModules, 'dir');
-        execFileSync(process.execPath, ['scripts/test.mjs', '--unit'], {
-          cwd: path.join(tmpCleanStage, 'web'),
-          stdio: 'pipe',
-        });
+        let linkedStagedNodeModules = false;
+        try {
+          fs.symlinkSync(
+            fs.realpathSync(srcNodeModules),
+            stagedNodeModules,
+            process.platform === 'win32' ? 'junction' : 'dir'
+          );
+          linkedStagedNodeModules = true;
+        } catch (err) {
+          if (!(process.platform === 'win32' && err?.code === 'EPERM')) {
+            throw err;
+          }
+          console.log('   (Windows host denied temp junction creation; skipping staged nested --unit run)');
+        }
+        if (linkedStagedNodeModules) {
+          execFileSync(process.execPath, ['scripts/test.mjs', '--unit'], {
+            cwd: path.join(tmpCleanStage, 'web'),
+            stdio: 'pipe',
+          });
+        }
       }
     } finally {
       try {
@@ -655,11 +745,12 @@ export async function runCiDevWorkflowTests({ projectRoot, logUnitStart, logUnit
         INPUT_TITLE: process.env.INPUT_TITLE,
         INPUT_BODY: process.env.INPUT_BODY,
         INPUT_DRAFT: process.env.INPUT_DRAFT,
+        INPUT_STATE: process.env.INPUT_STATE,
         INPUT_LABELS: process.env.INPUT_LABELS,
         INPUT_MILESTONE: process.env.INPUT_MILESTONE,
       };
-      for (const [key, val] of Object.entries(prevEnv)) {
-        if (val === undefined) delete process.env[key];
+      for (const key of Object.keys(prevEnv)) {
+        delete process.env[key];
       }
       Object.assign(process.env, envInputs);
 
@@ -667,6 +758,7 @@ export async function runCiDevWorkflowTests({ projectRoot, logUnitStart, logUnit
         listPrs: [],
         createPr: [],
         updatePr: [],
+        createComment: [],
         addLabels: [],
         updateIssue: [],
       };
@@ -717,6 +809,7 @@ export async function runCiDevWorkflowTests({ projectRoot, logUnitStart, logUnit
                   number: existing.number,
                   html_url: existing.html_url,
                   draft: existing.draft,
+                  state: params.state || existing.state || 'open',
                   user: existing.user,
                 },
               };
@@ -724,6 +817,15 @@ export async function runCiDevWorkflowTests({ projectRoot, logUnitStart, logUnit
           },
           issues: {
             listMilestones: async () => ({ data: milestones }),
+            createComment: async (params) => {
+              calls.createComment.push(params);
+              return {
+                data: {
+                  id: 7001,
+                  html_url: `https://github.com/shthed/capy/pull/${params.issue_number}#issuecomment-7001`,
+                },
+              };
+            },
             addLabels: async (params) => {
               calls.addLabels.push(params);
               return { data: [] };
@@ -892,7 +994,244 @@ export async function runCiDevWorkflowTests({ projectRoot, logUnitStart, logUnit
     );
     assert.equal(missingMilestoneFail.failed.length, 1);
     assert.equal(missingMilestoneFail.calls.createPr.length, 0);
-    logUnitPass('open-pr.yml branch normalization, draft enforcement & validation verified.');
+
+    // state: 'closed' closes existing bot PR (posting optional comment), skips labels/milestone, and rejects missing/non-bot PRs or invalid state
+    const openCloseBotPrRes = await runOpenPrCase(
+      {
+        INPUT_HEAD: 'feature/stale-bot-pr',
+        INPUT_BASE: 'beta',
+        INPUT_STATE: 'closed',
+        INPUT_TITLE: 'Close stale automation PR',
+        INPUT_BODY: 'Closing superseded automation PR.',
+        INPUT_LABELS: 'ci',
+        INPUT_MILESTONE: '2',
+      },
+      {
+        openPrs: [
+          {
+            number: 495,
+            html_url: 'https://github.com/shthed/capy/pull/495',
+            draft: true,
+            state: 'open',
+            user: { login: 'github-actions[bot]' },
+          },
+        ],
+        milestones: milestonesFixture,
+      }
+    );
+    assert.equal(openCloseBotPrRes.failed.length, 0);
+    assert.equal(openCloseBotPrRes.outputs.action, 'closed');
+    assert.equal(openCloseBotPrRes.outputs.pr_number, '495');
+    assert.equal(openCloseBotPrRes.calls.createComment.length, 1);
+    assert.equal(openCloseBotPrRes.calls.createComment[0].body, 'Closing superseded automation PR.');
+    assert.equal(openCloseBotPrRes.calls.updatePr.length, 1);
+    assert.equal(openCloseBotPrRes.calls.updatePr[0].state, 'closed');
+    assert.equal(openCloseBotPrRes.calls.updatePr[0].title, 'Close stale automation PR');
+    assert.equal(openCloseBotPrRes.calls.addLabels.length, 0);
+    assert.equal(openCloseBotPrRes.calls.updateIssue.length, 0);
+
+    const openCloseMinimalBotPrRes = await runOpenPrCase(
+      {
+        INPUT_HEAD: 'feature/stale-bot-pr',
+        INPUT_BASE: 'beta',
+        INPUT_STATE: 'closed',
+        INPUT_TITLE: '',
+        INPUT_BODY: '   ',
+      },
+      {
+        openPrs: [
+          {
+            number: 495,
+            html_url: 'https://github.com/shthed/capy/pull/495',
+            draft: false,
+            state: 'open',
+            user: { login: 'github-actions[bot]' },
+          },
+        ],
+      }
+    );
+    assert.equal(openCloseMinimalBotPrRes.failed.length, 0);
+    assert.equal(openCloseMinimalBotPrRes.outputs.action, 'closed');
+    assert.equal(openCloseMinimalBotPrRes.calls.createComment.length, 0);
+    assert.equal(openCloseMinimalBotPrRes.calls.updatePr[0].state, 'closed');
+    assert.equal('title' in openCloseMinimalBotPrRes.calls.updatePr[0], false);
+
+    const openCloseMissingPrFail = await runOpenPrCase(
+      {
+        INPUT_HEAD: 'feature/missing',
+        INPUT_BASE: 'beta',
+        INPUT_STATE: 'closed',
+      },
+      { openPrs: [] }
+    );
+    assert.equal(openCloseMissingPrFail.failed.length, 1);
+    assert.equal(openCloseMissingPrFail.failed[0].includes('no open pull request found'), true);
+    assert.equal(openCloseMissingPrFail.calls.updatePr.length, 0);
+
+    const openCloseNonBotFail = await runOpenPrCase(
+      {
+        INPUT_HEAD: 'feature/human',
+        INPUT_BASE: 'beta',
+        INPUT_STATE: 'closed',
+      },
+      {
+        openPrs: [
+          {
+            number: 496,
+            html_url: 'https://github.com/shthed/capy/pull/496',
+            draft: false,
+            state: 'open',
+            user: { login: 'shthed' },
+          },
+        ],
+      }
+    );
+    assert.equal(openCloseNonBotFail.failed.length, 1);
+    assert.equal(
+      openCloseNonBotFail.failed[0].includes('only close PRs authored by "github-actions[bot]"'),
+      true
+    );
+    assert.equal(openCloseNonBotFail.calls.updatePr.length, 0);
+    assert.equal(openCloseNonBotFail.calls.createComment.length, 0);
+
+    const openInvalidStateFail = await runOpenPrCase({
+      INPUT_HEAD: 'feature/x',
+      INPUT_BASE: 'beta',
+      INPUT_STATE: 'merged',
+      INPUT_TITLE: 'Invalid state',
+    });
+    assert.equal(openInvalidStateFail.failed.length, 1);
+    assert.equal(openInvalidStateFail.failed[0].includes('Invalid "state"'), true);
+    assert.equal(openInvalidStateFail.calls.listPrs.length, 0);
+
+    // open-issue.yml: deduped labels, paginated milestone lookup, and non-destructive addLabels on update
+    const runOpenIssueScript = new AsyncFunction(
+      'context',
+      'github',
+      'core',
+      extractWorkflowScript('.github/workflows/open-issue.yml')
+    );
+    const runOpenIssueCase = async (envInputs, { milestonePages = [milestonesFixture] } = {}) => {
+      const prevEnv = {
+        INPUT_ISSUE_NUMBER: process.env.INPUT_ISSUE_NUMBER,
+        INPUT_TITLE: process.env.INPUT_TITLE,
+        INPUT_BODY: process.env.INPUT_BODY,
+        INPUT_COMMENT_ONLY: process.env.INPUT_COMMENT_ONLY,
+        INPUT_COMMENT_ID: process.env.INPUT_COMMENT_ID,
+        INPUT_LABELS: process.env.INPUT_LABELS,
+        INPUT_MILESTONE: process.env.INPUT_MILESTONE,
+      };
+      for (const key of Object.keys(prevEnv)) {
+        delete process.env[key];
+      }
+      Object.assign(process.env, envInputs);
+
+      const calls = {
+        createIssue: [],
+        updateIssue: [],
+        addLabels: [],
+        createComment: [],
+        updateComment: [],
+        paginateMilestones: 0,
+      };
+      const outputs = {};
+      const failed = [];
+      const coreMock = {
+        setOutput: (k, v) => {
+          outputs[k] = v;
+        },
+        info: () => {},
+        setFailed: (m) => failed.push(m),
+      };
+      const githubMock = {
+        paginate: async (fn, params) => {
+          calls.paginateMilestones++;
+          const res = [];
+          for (const page of milestonePages) {
+            res.push(...page);
+          }
+          await fn(params);
+          return res;
+        },
+        rest: {
+          issues: {
+            listMilestones: async () => ({ data: milestonePages[0] || [] }),
+            create: async (params) => {
+              calls.createIssue.push(params);
+              return { data: { number: 750, html_url: 'https://github.com/shthed/capy/issues/750' } };
+            },
+            update: async (params) => {
+              calls.updateIssue.push(params);
+              return {
+                data: {
+                  number: params.issue_number,
+                  html_url: `https://github.com/shthed/capy/issues/${params.issue_number}`,
+                },
+              };
+            },
+            addLabels: async (params) => {
+              calls.addLabels.push(params);
+              return { data: [] };
+            },
+            createComment: async (params) => {
+              calls.createComment.push(params);
+              return {
+                data: { html_url: `https://github.com/shthed/capy/issues/${params.issue_number}#issuecomment-1` },
+              };
+            },
+            updateComment: async (params) => {
+              calls.updateComment.push(params);
+              return { data: { html_url: 'https://github.com/shthed/capy/issues/750#issuecomment-2' } };
+            },
+          },
+        },
+      };
+      try {
+        await runOpenIssueScript(
+          { repo: { owner: 'shthed', repo: 'capy' } },
+          githubMock,
+          coreMock
+        );
+        return { calls, outputs, failed };
+      } finally {
+        for (const [key, val] of Object.entries(prevEnv)) {
+          if (val === undefined) delete process.env[key];
+          else process.env[key] = val;
+        }
+      }
+    };
+
+    const issueCreatePaginatedRes = await runOpenIssueCase(
+      {
+        INPUT_TITLE: 'Track CI hardening',
+        INPUT_BODY: '## Summary\n\nTrack hardening work.',
+        INPUT_LABELS: 'ci, bug, ci, , web',
+        INPUT_MILESTONE: 'sprint 2: epic-3 features',
+      },
+      { milestonePages: [[milestonesFixture[0]], [milestonesFixture[1]]] }
+    );
+    assert.equal(issueCreatePaginatedRes.failed.length, 0);
+    assert.equal(issueCreatePaginatedRes.outputs.action, 'created');
+    assert.equal(issueCreatePaginatedRes.calls.paginateMilestones, 1);
+    assert.deepEqual(issueCreatePaginatedRes.calls.createIssue[0].labels, ['ci', 'bug', 'web']);
+    assert.equal(issueCreatePaginatedRes.calls.createIssue[0].milestone, 3);
+
+    const issueUpdateAdditiveLabelsRes = await runOpenIssueCase({
+      INPUT_ISSUE_NUMBER: '750',
+      INPUT_TITLE: 'Updated CI tracking',
+      INPUT_BODY: '## Summary\n\nUpdated body.',
+      INPUT_LABELS: 'ci, enhancement, ci',
+    });
+    assert.equal(issueUpdateAdditiveLabelsRes.failed.length, 0);
+    assert.equal(issueUpdateAdditiveLabelsRes.outputs.action, 'updated');
+    assert.equal('labels' in issueUpdateAdditiveLabelsRes.calls.updateIssue[0], false);
+    assert.deepEqual(issueUpdateAdditiveLabelsRes.calls.addLabels[0], {
+      owner: 'shthed',
+      repo: 'capy',
+      issue_number: 750,
+      labels: ['ci', 'enhancement'],
+    });
+    logUnitPass('open-pr.yml branch normalization, close mode, open-issue.yml & validation verified.');
 
     logUnitStart('Testing deploy-branch.yml routing, docs fast-path & publish-capyboop.yml clean sync...');
     const runDeployTargetScript = new AsyncFunction(
@@ -920,6 +1259,7 @@ export async function runCiDevWorkflowTests({ projectRoot, logUnitStart, logUnit
       const outputs = {};
       const warnings = [];
       const failed = [];
+      let listFilesCalls = 0;
       const coreMock = {
         setOutput: (k, v) => {
           outputs[k] = v;
@@ -937,6 +1277,7 @@ export async function runCiDevWorkflowTests({ projectRoot, logUnitStart, logUnit
           pulls: {
             list: async () => ({ data: pullsList }),
             listFiles: async () => {
+              listFilesCalls++;
               if (listFilesError) throw listFilesError;
               return { data: changedFiles };
             },
@@ -966,7 +1307,7 @@ export async function runCiDevWorkflowTests({ projectRoot, logUnitStart, logUnit
       };
       try {
         await runDeployTargetScript(contextMock, githubMock, coreMock);
-        return { outputs, warnings, failed };
+        return { outputs, warnings, failed, listFilesCalls };
       } finally {
         if (prevBaseUrl === undefined) delete process.env.BASE_PREVIEW_URL;
         else process.env.BASE_PREVIEW_URL = prevBaseUrl;
@@ -1192,6 +1533,152 @@ export async function runCiDevWorkflowTests({ projectRoot, logUnitStart, logUnit
       },
     });
     assert.equal(deployMainSyncDivergedRes.outputs.is_main_sync, 'false');
+
+    // workflow_dispatch on sync/beta-from-main pins checkout_ref and head_sha to 40-char hex PR head SHA both on exact FF/clean sync and when beta is ahead
+    const validHexMainSha = '0005674aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa';
+    const validHexBetaSha = 'f83f594bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb';
+    const validHexSyncSha = '5781e9d8ffdb18d9405a0d027533c236ea5e227b';
+    const deployHexCommitsFixture = {
+      [validHexSyncSha]: {
+        sha: validHexSyncSha,
+        commit: { tree: { sha: 'tree-main-exact' } },
+      },
+      'heads/main': {
+        sha: validHexMainSha,
+        commit: { tree: { sha: 'tree-main-exact' } },
+      },
+      'heads/beta': {
+        sha: validHexBetaSha,
+        commit: { tree: { sha: 'tree-beta-old' } },
+      },
+    };
+    const deployHexCompareFixture = {
+      [`${validHexSyncSha}...${validHexMainSha}`]: { ahead_by: 0, total_commits: 0 },
+      [`${validHexMainSha}...${validHexSyncSha}`]: {
+        ahead_by: 1,
+        total_commits: 1,
+        files: [],
+        commits: [
+          {
+            sha: validHexSyncSha,
+            parents: [{ sha: validHexBetaSha }, { sha: validHexMainSha }],
+          },
+        ],
+      },
+      [`${validHexSyncSha}...${validHexBetaSha}`]: { ahead_by: 0, total_commits: 0 },
+      [`${validHexMainSha}...${validHexBetaSha}`]: { ahead_by: 0, total_commits: 0 },
+    };
+    const deployDispatchMainSyncCleanRes = await runDeployTargetCase({
+      eventName: 'workflow_dispatch',
+      ref: 'refs/heads/sync/beta-from-main',
+      sha: '1111111111111111111111111111111111111111',
+      payload: {
+        inputs: { target_branch: 'sync/beta-from-main' },
+      },
+      pullsList: [{ number: 737 }],
+      prDetails: {
+        number: 737,
+        draft: false,
+        mergeable: true,
+        base: { ref: 'beta' },
+        head: {
+          ref: 'sync/beta-from-main',
+          sha: validHexSyncSha,
+          repo: { full_name: 'shthed/capy' },
+        },
+      },
+      commitsByRef: deployHexCommitsFixture,
+      compareMap: deployHexCompareFixture,
+    });
+    assert.equal(deployDispatchMainSyncCleanRes.outputs.pr, '737');
+    assert.equal(deployDispatchMainSyncCleanRes.outputs.is_main_sync, 'true');
+    assert.equal(deployDispatchMainSyncCleanRes.outputs.checkout_ref, validHexSyncSha);
+    assert.equal(deployDispatchMainSyncCleanRes.outputs.head_sha, validHexSyncSha);
+
+    const deployDispatchMainSyncBetaAheadRes = await runDeployTargetCase({
+      eventName: 'workflow_dispatch',
+      ref: 'refs/heads/sync/beta-from-main',
+      sha: '1111111111111111111111111111111111111111',
+      payload: {
+        inputs: { target_branch: 'sync/beta-from-main' },
+      },
+      pullsList: [{ number: 737 }],
+      prDetails: {
+        number: 737,
+        draft: false,
+        mergeable: true,
+        base: { ref: 'beta' },
+        head: {
+          ref: 'sync/beta-from-main',
+          sha: validHexSyncSha,
+          repo: { full_name: 'shthed/capy' },
+        },
+      },
+      commitsByRef: deployHexCommitsFixture,
+      compareMap: {
+        [`${validHexSyncSha}...${validHexMainSha}`]: { ahead_by: 0, total_commits: 0 },
+        [`${validHexSyncSha}...${validHexBetaSha}`]: { ahead_by: 0, total_commits: 0 },
+        [`${validHexMainSha}...${validHexBetaSha}`]: { ahead_by: 1 },
+      },
+    });
+    assert.equal(deployDispatchMainSyncBetaAheadRes.outputs.is_main_sync, 'false');
+    assert.equal(deployDispatchMainSyncBetaAheadRes.outputs.checkout_ref, validHexSyncSha);
+    assert.equal(deployDispatchMainSyncBetaAheadRes.outputs.head_sha, validHexSyncSha);
+
+    const deployDispatchInvalidHeadShaRes = await runDeployTargetCase({
+      eventName: 'workflow_dispatch',
+      ref: 'refs/heads/sync/beta-from-main',
+      sha: '1111111111111111111111111111111111111111',
+      payload: {
+        inputs: { target_branch: 'sync/beta-from-main' },
+      },
+      pullsList: [{ number: 737 }],
+      prDetails: {
+        number: 737,
+        draft: false,
+        mergeable: true,
+        base: { ref: 'beta' },
+        head: {
+          ref: 'sync/beta-from-main',
+          sha: syncMergeSha,
+          repo: { full_name: 'shthed/capy' },
+        },
+      },
+    });
+    assert.equal(deployDispatchInvalidHeadShaRes.outputs.head_sha, '');
+    assert.equal(deployDispatchRes.outputs.head_sha, '');
+
+    // Dispatched sync/beta-from-main with docs-only changed files calls pulls.listFiles, skips heavy build, and sets is_main_sync='false'
+    const deployDispatchMainSyncDocsOnlyRes = await runDeployTargetCase({
+      eventName: 'workflow_dispatch',
+      ref: 'refs/heads/sync/beta-from-main',
+      sha: '1111111111111111111111111111111111111111',
+      payload: {
+        inputs: { target_branch: 'sync/beta-from-main' },
+      },
+      pullsList: [{ number: 737 }],
+      prDetails: {
+        number: 737,
+        draft: false,
+        mergeable: true,
+        base: { ref: 'beta' },
+        head: {
+          ref: 'sync/beta-from-main',
+          sha: validHexSyncSha,
+          repo: { full_name: 'shthed/capy' },
+        },
+      },
+      changedFiles: [{ filename: 'docs/ai/pr-readiness.md' }],
+      commitsByRef: deployHexCommitsFixture,
+      compareMap: deployHexCompareFixture,
+    });
+    assert.equal(deployDispatchMainSyncDocsOnlyRes.listFilesCalls, 1);
+    assert.equal(deployDispatchMainSyncDocsOnlyRes.outputs.is_docs_only, 'true');
+    assert.equal(deployDispatchMainSyncDocsOnlyRes.outputs.skip, 'true');
+    assert.equal(deployDispatchMainSyncDocsOnlyRes.outputs.is_main_sync, 'false');
+    assert.equal(deployDispatchMainSyncDocsOnlyRes.outputs.head_sha, validHexSyncSha);
+    assert.equal(deployDispatchMainSyncDocsOnlyRes.outputs.checkout_ref, validHexSyncSha);
+    assert.equal(deployDispatchMainSyncDocsOnlyRes.outputs.pr, '737');
 
     // Non-web-only PR (e.g. .github/workflows or app/ only) must output has_web_changes='false', has_e2e_changes='false', e2e_mode='skip'
     const deployNonWebPrRes = await runDeployTargetCase({
@@ -1686,8 +2173,9 @@ export async function runCiDevWorkflowTests({ projectRoot, logUnitStart, logUnit
         /(?<![\w'"])(?:github|needs)(?:\.[a-zA-Z0-9_]+)+/g,
         (match) => match.replaceAll('.', '?.')
       );
-      const fn = new Function('github', 'needs', 'always', `return Boolean(${jsExpr});`);
-      return (githubCtx, needsCtx) => fn(githubCtx, needsCtx, () => true);
+      const fn = new Function('github', 'needs', 'always', 'success', `return Boolean(${jsExpr});`);
+      return (githubCtx, needsCtx, successFn = () => true) =>
+        fn(githubCtx, needsCtx, () => true, successFn);
     };
     const evalE2eGateIf = compileDeployIf(e2eGateIfExpr);
     const evalDeployPagesIf = compileDeployIf(deployPagesIfExpr);
@@ -1726,20 +2214,280 @@ export async function runCiDevWorkflowTests({ projectRoot, logUnitStart, logUnit
     assert.equal(evalDeployPagesIf(mainPushGithubCtx, makeNeeds({ e2e_mode: 'skip', e2e_result: 'skipped' })), true);
     assert.equal(evalDeployPagesIf(mainPushGithubCtx, makeNeeds({ e2e_mode: 'skip', e2e_result: 'failure' })), false);
 
+    // regenerate-puzzles.yml opens/updates prefix-free PR with ## Human Testing and labels ['web'], or dispatches beta deploy after direct push
+    const runRegenPuzzlesScript = new AsyncFunction(
+      'context',
+      'github',
+      'core',
+      extractWorkflowScript('.github/workflows/regenerate-puzzles.yml')
+    );
+    const runRegenPuzzlesCase = async ({ directPushed = 'false', existingPrs = [] } = {}) => {
+      const prevDirectPushed = process.env.DIRECT_PUSHED;
+      process.env.DIRECT_PUSHED = directPushed;
+      const calls = { dispatches: [], createPr: [], updatePr: [], addLabels: [] };
+      const githubMock = {
+        rest: {
+          actions: {
+            createWorkflowDispatch: async (params) => {
+              calls.dispatches.push(params);
+              return { data: {} };
+            },
+          },
+          pulls: {
+            list: async () => ({ data: existingPrs }),
+            create: async (params) => {
+              calls.createPr.push(params);
+              return { data: { number: 744 } };
+            },
+            update: async (params) => {
+              calls.updatePr.push(params);
+              return { data: { number: params.pull_number } };
+            },
+          },
+          issues: {
+            addLabels: async (params) => {
+              calls.addLabels.push(params);
+              return { data: [] };
+            },
+          },
+        },
+      };
+      try {
+        await runRegenPuzzlesScript({ repo: { owner: 'shthed', repo: 'capy' } }, githubMock, {});
+        return calls;
+      } finally {
+        if (prevDirectPushed === undefined) delete process.env.DIRECT_PUSHED;
+        else process.env.DIRECT_PUSHED = prevDirectPushed;
+      }
+    };
+
+    const regenDirectPushCalls = await runRegenPuzzlesCase({ directPushed: 'true' });
+    assert.deepEqual(regenDirectPushCalls.dispatches, [
+      {
+        owner: 'shthed',
+        repo: 'capy',
+        workflow_id: 'deploy-branch.yml',
+        ref: 'main',
+        inputs: { target_branch: 'beta' },
+      },
+    ]);
+    assert.equal(regenDirectPushCalls.createPr.length, 0);
+
+    const regenCreatePrCalls = await runRegenPuzzlesCase({ directPushed: 'false', existingPrs: [] });
+    assert.equal(regenCreatePrCalls.createPr.length, 1);
+    assert.equal(regenCreatePrCalls.createPr[0].title, 'Regenerate built-in sample and daily puzzles');
+    assert.equal(regenCreatePrCalls.createPr[0].body.includes('## Summary'), true);
+    assert.equal(regenCreatePrCalls.createPr[0].body.includes('## Human Testing'), true);
+    assert.equal(regenCreatePrCalls.createPr[0].body.includes('### PR Readiness Score: 100%'), true);
+    assert.deepEqual(regenCreatePrCalls.addLabels, [
+      { owner: 'shthed', repo: 'capy', issue_number: 744, labels: ['web'] },
+    ]);
+
+    const regenUpdatePrCalls = await runRegenPuzzlesCase({
+      directPushed: 'false',
+      existingPrs: [{ number: 745 }],
+    });
+    assert.equal(regenUpdatePrCalls.updatePr.length, 1);
+    assert.equal(regenUpdatePrCalls.updatePr[0].pull_number, 745);
+    assert.equal(regenUpdatePrCalls.updatePr[0].title, 'Regenerate built-in sample and daily puzzles');
+    assert.deepEqual(regenUpdatePrCalls.addLabels, [
+      { owner: 'shthed', repo: 'capy', issue_number: 745, labels: ['web'] },
+    ]);
+
+    // deploy-branch.yml & release.yml Gradle retry loops and deploy-cloudflare.yml WAF health probe diagnostics
+    const androidBuildStep = (parsedDeployWorkflow?.jobs?.android_build?.steps || []).find((s) =>
+      String(s?.name || '').includes('Run unit tests, release lint, and build Debug APK')
+    );
+    assert.ok(androidBuildStep && typeof androidBuildStep.run === 'string');
+
+    const releaseYaml = fs.readFileSync(
+      path.resolve(projectRoot, '../.github/workflows/release.yml'),
+      'utf8'
+    );
+    const parsedReleaseWorkflow = parseYaml(releaseYaml, 'release.yml');
+    const releaseBuildStep = (parsedReleaseWorkflow?.jobs?.release?.steps || []).find((s) =>
+      String(s?.name || '').includes('Build Android APK & Play Store App Bundle')
+    );
+    assert.ok(releaseBuildStep && typeof releaseBuildStep.run === 'string');
+
+    for (const [label, script] of [
+      ['deploy-branch.yml android_build', androidBuildStep.run],
+      ['release.yml build', releaseBuildStep.run],
+    ]) {
+      assert.equal(script.includes('for attempt in 1 2 3; do'), true, `${label} missing 3-attempt retry loop`);
+      assert.equal(script.includes('GRADLE_STATUS=${PIPESTATUS[0]}'), true, `${label} missing PIPESTATUS[0] check`);
+      assert.equal(
+        script.includes('status code 429|Too Many Requests|status code 50[234]|Could not get resource .*maven'),
+        true,
+        `${label} missing transient Maven HTTP grep pattern`
+      );
+      assert.equal(script.includes('BACKOFF=$((attempt * 15))'), true, `${label} missing 15s/30s backoff`);
+      assert.equal(script.includes('exit "${GRADLE_STATUS}"'), true, `${label} missing real status propagation`);
+    }
+
+    const cloudflareYaml = fs.readFileSync(
+      path.resolve(projectRoot, '../.github/workflows/deploy-cloudflare.yml'),
+      'utf8'
+    );
+    const parsedCloudflareWorkflow = parseYaml(cloudflareYaml, 'deploy-cloudflare.yml');
+    const cfHealthStep = (parsedCloudflareWorkflow?.jobs?.['deploy-worker']?.steps || []).find((s) =>
+      String(s?.name || '').includes('Verify capypaint.com & paint.capyboop.com /api/health')
+    );
+    assert.ok(cfHealthStep && typeof cfHealthStep.run === 'string');
+    assert.equal(cfHealthStep.run.includes("-H 'Accept: application/json'"), true);
+    assert.equal(
+      cfHealthStep.run.includes("-A 'CapyPaint-CI-HealthCheck/1.0 (+https://capypaint.com)'"),
+      true
+    );
+    assert.equal(cfHealthStep.run.includes('cf_mitigated='), true);
+    assert.equal(cfHealthStep.run.includes('cf_ray='), true);
+
     const e2eRunStep = (parsedDeployWorkflow?.jobs?.e2e_release_gate?.steps || []).find((s) =>
       String(s?.name || '').includes('Headless Chromium E2E Suite')
     );
     assert.ok(e2eRunStep && typeof e2eRunStep.run === 'string', 'Expected E2E execution step in e2e_release_gate');
     assert.equal(e2eRunStep?.env?.E2E_MODE, '${{ needs.prepare.outputs.e2e_mode }}');
-    execFileSync(
-      'bash',
-      ['--norc', '--noprofile', '-n'],
-      {
-        input: e2eRunStep.run,
-        encoding: 'utf8',
-        env: { ...process.env, BASH_ENV: '', PS1: '' },
-      }
+    const bashExec = resolveBashExecutable();
+    for (const bashSnippet of [e2eRunStep.run, androidBuildStep.run, releaseBuildStep.run, cfHealthStep.run]) {
+      execFileSync(
+        bashExec,
+        ['--norc', '--noprofile', '-n'],
+        {
+          input: bashSnippet,
+          encoding: 'utf8',
+          env: { ...process.env, BASH_ENV: '', PS1: '' },
+        }
+      );
+    }
+
+    assert.equal(
+      parsedDeployWorkflow?.jobs?.prepare?.outputs?.head_sha,
+      '${{ steps.target.outputs.head_sha }}'
     );
+    assert.equal(parsedDeployWorkflow?.jobs?.build?.permissions?.contents, 'read');
+    assert.equal(parsedDeployWorkflow?.jobs?.build?.permissions?.statuses, 'write');
+    const publishBuildStatusStep = (parsedDeployWorkflow?.jobs?.build?.steps || []).find((s) =>
+      String(s?.name || '').includes('Publish Build & Test commit status')
+    );
+    assert.ok(publishBuildStatusStep, 'Expected Publish Build & Test commit status step in build job');
+    assert.equal(
+      publishBuildStatusStep.uses,
+      'actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3'
+    );
+    assert.equal(publishBuildStatusStep?.env?.HEAD_SHA, '${{ needs.prepare.outputs.head_sha }}');
+    assert.equal(typeof publishBuildStatusStep.if, 'string');
+    const evalPublishBuildStatusIf = compileDeployIf(publishBuildStatusStep.if);
+    const makeSyncStatusNeeds = ({
+      branch = 'sync/beta-from-main',
+      pr = '737',
+      head_sha = validHexSyncSha,
+      checkout_ref = validHexSyncSha,
+    } = {}) => ({
+      prepare: { result: 'success', outputs: { branch, pr, head_sha, checkout_ref } },
+    });
+    assert.equal(
+      evalPublishBuildStatusIf({ event_name: 'workflow_dispatch' }, makeSyncStatusNeeds()),
+      true
+    );
+    assert.equal(
+      evalPublishBuildStatusIf({ event_name: 'pull_request' }, makeSyncStatusNeeds()),
+      false
+    );
+    assert.equal(
+      evalPublishBuildStatusIf(
+        { event_name: 'workflow_dispatch' },
+        makeSyncStatusNeeds({ branch: 'beta' })
+      ),
+      false
+    );
+    assert.equal(
+      evalPublishBuildStatusIf(
+        { event_name: 'workflow_dispatch' },
+        makeSyncStatusNeeds({ pr: '' })
+      ),
+      false
+    );
+    assert.equal(
+      evalPublishBuildStatusIf(
+        { event_name: 'workflow_dispatch' },
+        makeSyncStatusNeeds({ head_sha: '' })
+      ),
+      false
+    );
+    assert.equal(
+      evalPublishBuildStatusIf(
+        { event_name: 'workflow_dispatch' },
+        makeSyncStatusNeeds({ checkout_ref: 'other11111111111111111111111111111111111' })
+      ),
+      false
+    );
+    assert.equal(
+      evalPublishBuildStatusIf({ event_name: 'workflow_dispatch' }, makeSyncStatusNeeds(), () => false),
+      false
+    );
+
+    const publishBuildStatusScript = publishBuildStatusStep?.with?.script;
+    assert.equal(typeof publishBuildStatusScript, 'string');
+    const runPublishBuildStatusScript = new AsyncFunction(
+      'context',
+      'github',
+      'core',
+      publishBuildStatusScript
+    );
+    const prevBuildStatusShaEnv = process.env.HEAD_SHA;
+    try {
+      const postedStatuses = [];
+      const failedMsgs = [];
+      process.env.HEAD_SHA = validHexSyncSha;
+      await runPublishBuildStatusScript(
+        { serverUrl: 'https://github.com', repo: { owner: 'shthed', repo: 'capy' }, runId: 901 },
+        {
+          rest: {
+            repos: {
+              createCommitStatus: async (payload) => {
+                postedStatuses.push(payload);
+                return { data: payload };
+              },
+            },
+          },
+        },
+        { setFailed: (msg) => failedMsgs.push(msg) }
+      );
+      assert.equal(failedMsgs.length, 0);
+      assert.equal(postedStatuses.length, 1);
+      assert.deepEqual(postedStatuses[0], {
+        owner: 'shthed',
+        repo: 'capy',
+        sha: validHexSyncSha,
+        context: 'Build & Test',
+        state: 'success',
+        description: 'Build & Test passed for sync/beta-from-main PR',
+        target_url: 'https://github.com/shthed/capy/actions/runs/901',
+      });
+
+      const invalidFailedMsgs = [];
+      const invalidPostedStatuses = [];
+      process.env.HEAD_SHA = 'bad-sha';
+      await runPublishBuildStatusScript(
+        { serverUrl: 'https://github.com', repo: { owner: 'shthed', repo: 'capy' }, runId: 902 },
+        {
+          rest: {
+            repos: {
+              createCommitStatus: async (payload) => {
+                invalidPostedStatuses.push(payload);
+                return { data: payload };
+              },
+            },
+          },
+        },
+        { setFailed: (msg) => invalidFailedMsgs.push(msg) }
+      );
+      assert.equal(invalidFailedMsgs.length, 1);
+      assert.equal(invalidPostedStatuses.length, 0);
+    } finally {
+      if (prevBuildStatusShaEnv === undefined) delete process.env.HEAD_SHA;
+      else process.env.HEAD_SHA = prevBuildStatusShaEnv;
+    }
 
     // Verify modular parallel E2E suite registry, smoke selection & lossless sharding
     const e2eRunnerMod = await import('../e2e/runner.mjs');
@@ -1809,6 +2557,11 @@ export async function runCiDevWorkflowTests({ projectRoot, logUnitStart, logUnit
     assert.equal(syncBetaYaml.includes('enablePullRequestAutoMerge'), true);
     assert.equal(syncBetaYaml.includes('actions: write'), true);
     assert.equal(syncBetaYaml.includes('name: Sync beta with main'), true);
+    assert.equal(
+      /workflow_id:\s*'pr-review-gate\.yml'[\s\S]*?ref:\s*headBranch\b/.test(syncBetaYaml),
+      true,
+      'sync-beta-from-main.yml must dispatch pr-review-gate.yml on ref: headBranch'
+    );
 
     const prReviewGateYaml = fs.readFileSync(
       path.resolve(projectRoot, '../.github/workflows/pr-review-gate.yml'),
@@ -1962,6 +2715,120 @@ export async function runCiDevWorkflowTests({ projectRoot, logUnitStart, logUnit
       false,
       'Dependabot PR body edit must remain excluded from review-gate'
     );
+    assert.equal(
+      evalReviewGateIf(
+        {
+          repository: 'shthed/capy',
+          event_name: 'workflow_dispatch',
+          actor: 'github-actions[bot]',
+          event: {},
+        },
+        ghContains,
+        ghFromJson
+      ),
+      true,
+      'workflow_dispatch must trigger review-gate even when actor is github-actions[bot]'
+    );
+    assert.equal(
+      evalReviewGateIf(
+        {
+          repository: 'shthed/capy',
+          event_name: 'workflow_run',
+          actor: 'github-actions[bot]',
+          event: {
+            workflow_run: {
+              conclusion: 'success',
+              event: 'pull_request',
+              head_branch: 'feature/x',
+            },
+          },
+        },
+        ghContains,
+        ghFromJson
+      ),
+      true,
+      'Successful pull_request workflow_run must trigger review-gate'
+    );
+    assert.equal(
+      evalReviewGateIf(
+        {
+          repository: 'shthed/capy',
+          event_name: 'workflow_run',
+          actor: 'github-actions[bot]',
+          event: {
+            workflow_run: {
+              conclusion: 'success',
+              event: 'workflow_dispatch',
+              head_branch: 'sync/beta-from-main',
+            },
+          },
+        },
+        ghContains,
+        ghFromJson
+      ),
+      true,
+      'Successful workflow_dispatch workflow_run on sync/beta-from-main must trigger review-gate'
+    );
+    assert.equal(
+      evalReviewGateIf(
+        {
+          repository: 'shthed/capy',
+          event_name: 'workflow_run',
+          actor: 'github-actions[bot]',
+          event: {
+            workflow_run: {
+              conclusion: 'success',
+              event: 'workflow_dispatch',
+              head_branch: 'feature/non-sync',
+            },
+          },
+        },
+        ghContains,
+        ghFromJson
+      ),
+      false,
+      'workflow_dispatch workflow_run on non-sync branches must stay excluded from review-gate'
+    );
+    assert.equal(
+      evalReviewGateIf(
+        {
+          repository: 'shthed/capy',
+          event_name: 'workflow_run',
+          actor: 'github-actions[bot]',
+          event: {
+            workflow_run: {
+              conclusion: 'failure',
+              event: 'workflow_dispatch',
+              head_branch: 'sync/beta-from-main',
+            },
+          },
+        },
+        ghContains,
+        ghFromJson
+      ),
+      false,
+      'Failed workflow_dispatch workflow_run on sync/beta-from-main must not pass review-gate if'
+    );
+    assert.equal(
+      evalReviewGateIf(
+        {
+          repository: 'shthed/capy',
+          event_name: 'workflow_run',
+          actor: 'github-actions[bot]',
+          event: {
+            workflow_run: {
+              conclusion: 'failure',
+              event: 'pull_request',
+              head_branch: 'sync/beta-from-main',
+            },
+          },
+        },
+        ghContains,
+        ghFromJson
+      ),
+      false,
+      'Failed pull_request workflow_run must not pass review-gate if'
+    );
 
     const parsedPublishCapyboop = parseYaml(
       fs.readFileSync(path.resolve(projectRoot, '../.github/workflows/publish-capyboop.yml'), 'utf8'),
@@ -1972,8 +2839,9 @@ export async function runCiDevWorkflowTests({ projectRoot, logUnitStart, logUnit
     );
     assert.ok(publishStep && typeof publishStep.run === 'string');
     const publishScript = publishStep.run;
+    const bashBin = resolveBashExecutable();
     execFileSync(
-      'bash',
+      bashBin,
       ['--norc', '--noprofile', '-n'],
       {
         input: publishScript.replace(/\$\{(?:version|commit_msg)\}/g, 'x'),
@@ -2020,7 +2888,6 @@ export async function runCiDevWorkflowTests({ projectRoot, logUnitStart, logUnit
     try {
       const bareRemoteDir = path.join(tmpPublishRepoDir, 'remote.git');
       const workRepoDir = path.join(tmpPublishRepoDir, 'work');
-      const logOutPath = path.join(tmpPublishRepoDir, 'fetch_head.log');
       fs.mkdirSync(workRepoDir, { recursive: true });
       execFileSync('git', ['init', '--bare', bareRemoteDir], { stdio: 'pipe' });
       execFileSync('git', ['init', '-b', 'main'], { cwd: workRepoDir, stdio: 'pipe' });
@@ -2039,10 +2906,10 @@ export async function runCiDevWorkflowTests({ projectRoot, logUnitStart, logUnit
           stdio: 'pipe',
         });
       }
-      execFileSync('git', ['remote', 'add', 'target', bareRemoteDir], { cwd: workRepoDir, stdio: 'pipe' });
+      execFileSync('git', ['remote', 'add', 'target', '../remote.git'], { cwd: workRepoDir, stdio: 'pipe' });
       execFileSync('git', ['push', 'target', 'main'], { cwd: workRepoDir, stdio: 'pipe' });
       const scanRc = execFileSync(
-        'bash',
+        bashBin,
         [
           '--norc',
           '--noprofile',
@@ -2050,18 +2917,18 @@ export async function runCiDevWorkflowTests({ projectRoot, logUnitStart, logUnit
           'pipefail',
           '-c',
           [
-            `git -C "${workRepoDir}" log HEAD --format="%an %ae %cn %ce %B%x00" > "${logOutPath}"`,
+            'git -C "./work" log HEAD --format="%an %ae %cn %ce %B%x00" > "./fetch_head.log"',
             'GREP_RC=0',
-            `grep -iaqzE "shthed|hairy[[:space:]_-]*dog[[:space:]_-]*trumpet|381055\\+|CAPYBOOP_SYNC_TOKEN" "${logOutPath}" || GREP_RC=$?`,
+            'grep -iaqzE "shthed|hairy[[:space:]_-]*dog[[:space:]_-]*trumpet|381055\\+|CAPYBOOP_SYNC_TOKEN" "./fetch_head.log" || GREP_RC=$?',
             'printf "%s" "$GREP_RC"',
           ].join('\n'),
         ],
-        { encoding: 'utf8', env: { ...process.env, BASH_ENV: '', PS1: '' } }
+        { cwd: tmpPublishRepoDir, encoding: 'utf8', env: { ...process.env, BASH_ENV: '', PS1: '' } }
       ).trim();
       assert.equal(scanRc, '0');
 
       const lsRemoteCodes = execFileSync(
-        'bash',
+        bashBin,
         [
           '--norc',
           '--noprofile',
@@ -2070,15 +2937,15 @@ export async function runCiDevWorkflowTests({ projectRoot, logUnitStart, logUnit
           '-c',
           [
             'rc_hit=0',
-            `git -C "${workRepoDir}" ls-remote --exit-code --heads target main >/dev/null || rc_hit=$?`,
+            'git -C "./work" ls-remote --exit-code --heads target main >/dev/null || rc_hit=$?',
             'rc_miss=0',
-            `git -C "${workRepoDir}" ls-remote --exit-code --heads target missing-branch >/dev/null || rc_miss=$?`,
+            'git -C "./work" ls-remote --exit-code --heads target missing-branch >/dev/null || rc_miss=$?',
             'rc_err=0',
-            `git -C "${workRepoDir}" ls-remote --exit-code --heads "${tmpPublishRepoDir}/does-not-exist.git" main >/dev/null 2>/dev/null || rc_err=$?`,
+            'git -C "./work" ls-remote --exit-code --heads "./does-not-exist.git" main >/dev/null 2>/dev/null || rc_err=$?',
             'printf "%s:%s:%s" "$rc_hit" "$rc_miss" "$rc_err"',
           ].join('\n'),
         ],
-        { encoding: 'utf8', env: { ...process.env, BASH_ENV: '', PS1: '' } }
+        { cwd: tmpPublishRepoDir, encoding: 'utf8', env: { ...process.env, BASH_ENV: '', PS1: '' } }
       ).trim();
       const [rcHit, rcMiss, rcErr] = lsRemoteCodes.split(':').map(Number);
       assert.equal(rcHit, 0);
@@ -2122,6 +2989,8 @@ export async function runCiDevWorkflowTests({ projectRoot, logUnitStart, logUnit
       headRef = 'feature/test',
       isDraft = false,
       headRepo = 'shthed/capy',
+      labels = [],
+      issueEvents = [],
       existingComments = [],
       fetchResponse = null,
       fetchImpl = null,
@@ -2130,6 +2999,7 @@ export async function runCiDevWorkflowTests({ projectRoot, logUnitStart, logUnit
       const infos = [];
       const createdReviews = [];
       const addedLabels = [];
+      const removedLabels = [];
       const fetchCalls = [];
       const prevKey = process.env.GEMINI_API_KEY;
       const prevFetch = globalThis.fetch;
@@ -2166,6 +3036,7 @@ export async function runCiDevWorkflowTests({ projectRoot, logUnitStart, logUnit
                         draft: isDraft,
                         title: 'Test PR',
                         body: '## Summary\n\nTest\n\n### PR Readiness Score: 100%',
+                        labels: labels.map((name) => (typeof name === 'string' ? { name } : name)),
                         base: { ref: baseRef },
                         head: { ref: headRef, sha: '1111222233334444555566667777888899990000', repo: { full_name: headRepo } },
                       },
@@ -2178,8 +3049,12 @@ export async function runCiDevWorkflowTests({ projectRoot, logUnitStart, logUnit
             },
             issues: {
               listComments: async () => existingComments,
+              listEvents: async () => issueEvents,
               addLabels: async (arg) => {
                 addedLabels.push(...(arg.labels || []));
+              },
+              removeLabel: async (arg) => {
+                removedLabels.push(arg.name);
               },
             },
           },
@@ -2193,7 +3068,7 @@ export async function runCiDevWorkflowTests({ projectRoot, logUnitStart, logUnit
           payload: { pull_request: { number: 999 } },
         };
         await runAiReviewScript(mockContext, mockGithub, mockCore);
-        return { warnings, infos, createdReviews, addedLabels, fetchCalls };
+        return { warnings, infos, createdReviews, addedLabels, removedLabels, fetchCalls };
       } finally {
         if (prevKey === undefined) delete process.env.GEMINI_API_KEY;
         else process.env.GEMINI_API_KEY = prevKey;
@@ -2355,6 +3230,56 @@ export async function runCiDevWorkflowTests({ projectRoot, logUnitStart, logUnit
       );
       assert.equal(fastFailUrls.length, 1);
     }
+
+    // ai-review removes bot-applied review:changes-requested on APPROVED 100% while preserving human-applied review:changes-requested
+    const approved100Response = {
+      candidates: [
+        {
+          content: {
+            parts: [
+              {
+                text: JSON.stringify({
+                  verdict: 'APPROVED',
+                  score: 100,
+                  summary: 'All checks passed cleanly.',
+                }),
+              },
+            ],
+          },
+        },
+      ],
+    };
+    const aiReviewClearsBotChangesReqRes = await runAiReviewCase({
+      geminiApiKey: 'test-key',
+      labels: ['review:changes-requested'],
+      issueEvents: [
+        { event: 'labeled', label: { name: 'review:changes-requested' }, actor: { login: 'shthed' } },
+        {
+          event: 'labeled',
+          label: { name: 'review:changes-requested' },
+          actor: { login: 'github-actions[bot]' },
+        },
+      ],
+      fetchResponse: approved100Response,
+    });
+    assert.deepEqual(aiReviewClearsBotChangesReqRes.addedLabels, ['review:ai-approved']);
+    assert.deepEqual(aiReviewClearsBotChangesReqRes.removedLabels, ['review:changes-requested']);
+
+    const aiReviewPreservesHumanChangesReqRes = await runAiReviewCase({
+      geminiApiKey: 'test-key',
+      labels: ['review:changes-requested'],
+      issueEvents: [
+        {
+          event: 'labeled',
+          label: { name: 'review:changes-requested' },
+          actor: { login: 'github-actions[bot]' },
+        },
+        { event: 'labeled', label: { name: 'review:changes-requested' }, actor: { login: 'shthed' } },
+      ],
+      fetchResponse: approved100Response,
+    });
+    assert.deepEqual(aiReviewPreservesHumanChangesReqRes.addedLabels, ['review:ai-approved']);
+    assert.deepEqual(aiReviewPreservesHumanChangesReqRes.removedLabels, []);
 
     const dependabotYaml = fs.readFileSync(
       path.resolve(projectRoot, '../.github/dependabot.yml'),

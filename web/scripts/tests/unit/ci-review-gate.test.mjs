@@ -84,6 +84,11 @@ export async function runCiReviewGateTests({ projectRoot, logUnitStart, logUnitP
     const runReviewGateCase = async (options = {}) => {
       const {
         prAuthor = 'github-actions[bot]',
+        prNumber = 490,
+        prState = 'open',
+        prMerged = false,
+        prMergedAt = null,
+        prMergedBy = null,
         baseRef = 'main',
         isDraft = false,
         headSha = 'abcdef1234567890abcdef1234567890abcdef12',
@@ -100,11 +105,18 @@ export async function runCiReviewGateTests({ projectRoot, logUnitStart, logUnitP
         reviews = [],
         comments = [],
         commitStatuses = [],
+        openPrs = [],
+        closedPrs = [],
+        prsByNumber = null,
         aiCommentScore = 100,
         aiCommentBody = null,
         aiCommentTs = '2026-11-13T01:01:00Z',
         eventName = 'pull_request_review',
         action = 'submitted',
+        workflowRun = null,
+        inputs = null,
+        serverUrl = null,
+        runId = null,
         actionsGithubToken = undefined,
         fetchImpl = null,
         createCommitStatusImpl = null,
@@ -115,6 +127,7 @@ export async function runCiReviewGateTests({ projectRoot, logUnitStart, logUnitP
         checkRuns = null,
         changedFiles = null,
         expectCommitStatus = true,
+        expectedCommitStatusCount = null,
       } = options;
       const body = 'body' in options ? options.body : validStrictPrBody;
       const calls = {
@@ -125,6 +138,8 @@ export async function runCiReviewGateTests({ projectRoot, logUnitStart, logUnitP
         addLabels: [],
         removeLabel: [],
         createCommitStatus: [],
+        pullsList: [],
+        workflowDispatches: [],
         fetch: [],
         graphql: [],
         merge: [],
@@ -171,27 +186,39 @@ export async function runCiReviewGateTests({ projectRoot, logUnitStart, logUnitP
         },
         rest: {
           pulls: {
-            get: async () => ({
-              data: {
-                number: 490,
-                state: 'open',
-                draft: isDraft,
-                user: { login: prAuthor },
-                base: { ref: baseRef },
-                head: {
-                  sha: headSha,
-                  ...(headRef ? { ref: headRef } : {}),
-                  repo: { full_name: headRepoFullName },
+            list: async (params) => {
+              calls.pullsList.push(params);
+              return { data: params?.state === 'closed' ? closedPrs : openPrs };
+            },
+            get: async ({ pull_number }) => {
+              if (prsByNumber && prsByNumber[pull_number]) {
+                return { data: prsByNumber[pull_number] };
+              }
+              return {
+                data: {
+                  number: prNumber,
+                  state: prState,
+                  merged: prMerged,
+                  ...(prMergedAt ? { merged_at: prMergedAt } : {}),
+                  ...(prMergedBy ? { merged_by: { login: prMergedBy } } : {}),
+                  draft: isDraft,
+                  user: { login: prAuthor },
+                  base: { ref: baseRef },
+                  head: {
+                    sha: headSha,
+                    ...(headRef ? { ref: headRef } : {}),
+                    repo: { full_name: headRepoFullName },
+                  },
+                  ...(body !== undefined ? { body } : {}),
+                  node_id: nodeId,
+                  auto_merge: autoMerge,
+                  labels: labels.map((name) => ({ name })),
+                  ...(mergeableState !== undefined
+                    ? { mergeable: true, mergeable_state: mergeableState }
+                    : {}),
                 },
-                ...(body !== undefined ? { body } : {}),
-                node_id: nodeId,
-                auto_merge: autoMerge,
-                labels: labels.map((name) => ({ name })),
-                ...(mergeableState !== undefined
-                  ? { mergeable: true, mergeable_state: mergeableState }
-                  : {}),
-              },
-            }),
+              };
+            },
             listReviews: async () => ({ data: reviews }),
             ...(changedFiles !== null ? { listFiles: async () => ({ data: changedFiles }) } : {}),
             createReview: async (payload) => {
@@ -275,12 +302,26 @@ export async function runCiReviewGateTests({ projectRoot, logUnitStart, logUnitP
               return { data: {} };
             },
           },
+          actions: {
+            createWorkflowDispatch: async (payload) => {
+              calls.workflowDispatches.push(payload);
+              return { data: {} };
+            },
+          },
         },
       };
+      const contextPayload =
+        eventName === 'workflow_run'
+          ? { workflow_run: workflowRun || {} }
+          : eventName === 'workflow_dispatch'
+            ? { inputs: inputs || { pr_number: String(prNumber) } }
+            : { pull_request: { number: prNumber }, action };
       const contextMock = {
         repo: { owner: 'shthed', repo: 'capy' },
         eventName,
-        payload: { pull_request: { number: 490 }, action },
+        ...(serverUrl ? { serverUrl } : {}),
+        ...(runId ? { runId } : {}),
+        payload: contextPayload,
       };
       const prevActionsGithubToken = process.env.ACTIONS_GITHUB_TOKEN;
       const prevFetch = globalThis.fetch;
@@ -307,7 +348,9 @@ export async function runCiReviewGateTests({ projectRoot, logUnitStart, logUnitP
         globalThis.fetch = prevFetch;
       }
       assert.equal(coreMock.failed.length, 0);
-      if (expectCommitStatus) {
+      if (expectedCommitStatusCount !== null) {
+        assert.equal(calls.createCommitStatus.length, expectedCommitStatusCount);
+      } else if (expectCommitStatus) {
         assert.equal(calls.createCommitStatus.length, 1);
       }
       return { status: calls.createCommitStatus[0], calls, core: coreMock };
@@ -2550,6 +2593,77 @@ export async function runCiReviewGateTests({ projectRoot, logUnitStart, logUnitP
     );
     assert.equal(gateHeldDisablesAutoMergeRes.calls.merge.length, 0);
 
+    // review:owner-required on beta displays Owner approval REQUIRED heading, checklist bullet, and disables auto-merge until approved
+    const gateBetaOwnerRequiredPendingRes = await runReviewGateCase({
+      prAuthor: 'github-actions[bot]',
+      baseRef: 'beta',
+      headSha: gateHeadSha,
+      nodeId: 'PR_node_742_owner_req',
+      body: validStrictPrBody,
+      labels: ['review:ai-approved', 'review:owner-required'],
+      autoMerge: { merge_method: 'SQUASH' },
+    });
+    assert.equal(gateBetaOwnerRequiredPendingRes.status.state, 'pending');
+    assert.equal(
+      gateBetaOwnerRequiredPendingRes.status.description,
+      'Beta (Owner approval required): Blocked by Project Owner approval (review:owner-required)'
+    );
+    assert.equal(
+      gateBetaOwnerRequiredPendingRes.calls.createComment[0].body.includes(
+        '**Target**: `beta` (**Owner approval REQUIRED** (`review:owner-required`))'
+      ),
+      true
+    );
+    assert.equal(
+      gateBetaOwnerRequiredPendingRes.calls.createComment[0].body.includes(
+        '- [ ] **Human Project Owner Approval**'
+      ),
+      true
+    );
+    assert.equal(gateBetaOwnerRequiredPendingRes.calls.graphql.length, 1);
+    assert.equal(
+      gateBetaOwnerRequiredPendingRes.calls.graphql[0].query.includes('disablePullRequestAutoMerge'),
+      true
+    );
+    assert.equal(
+      gateBetaOwnerRequiredPendingRes.calls.graphql[0].variables.pullRequestId,
+      'PR_node_742_owner_req'
+    );
+    assert.equal(gateBetaOwnerRequiredPendingRes.calls.merge.length, 0);
+
+    const gateBetaOwnerRequiredApprovedRes = await runReviewGateCase({
+      prAuthor: 'github-actions[bot]',
+      baseRef: 'beta',
+      headSha: gateHeadSha,
+      nodeId: 'PR_node_742_owner_req',
+      body: validStrictPrBody,
+      labels: ['review:ai-approved', 'review:owner-required'],
+      reviews: [
+        {
+          id: 951,
+          user: { login: 'shthed' },
+          state: 'APPROVED',
+          commit_id: gateHeadSha,
+          submitted_at: '2026-12-03T06:00:00Z',
+        },
+      ],
+    });
+    assert.equal(gateBetaOwnerRequiredApprovedRes.status.state, 'success');
+    assert.equal(
+      gateBetaOwnerRequiredApprovedRes.status.description,
+      'Beta gate passed: AI review (100%) + Owner approval verified'
+    );
+    assert.equal(
+      gateBetaOwnerRequiredApprovedRes.calls.createComment[0].body.includes(
+        '- [x] **Human Project Owner Approval**'
+      ),
+      true
+    );
+    assert.equal(
+      gateBetaOwnerRequiredApprovedRes.calls.graphql[0].query.includes('enablePullRequestAutoMerge'),
+      true
+    );
+
     // (o) Verified sync/beta-from-main -> beta fast-pass & fail-closed checks
     const baseSyncSha = 'basesha000000000000000000000000000000000';
     const mainSyncSha = 'mainsha111111111111111111111111111111111';
@@ -3120,6 +3234,227 @@ export async function runCiReviewGateTests({ projectRoot, logUnitStart, logUnitP
       compareMap: syncExactCompareFixture,
     });
     assert.equal(gateMainSyncTargetMainPendingRes.status.state, 'pending');
+
+    // Dispatched verified sync/beta-from-main -> beta posts both capy/review-gate and Dual AI & Owner Review Gate commit statuses cleanly (and skips duplicate calls when already current)
+    const gateMainSyncDispatchDualStatusRes = await runReviewGateCase({
+      prNumber: 737,
+      prAuthor: 'github-actions[bot]',
+      baseRef: 'beta',
+      headRef: 'sync/beta-from-main',
+      headSha: syncMergeSha,
+      labels: [],
+      aiCommentScore: null,
+      eventName: 'workflow_dispatch',
+      serverUrl: 'https://github.com',
+      runId: 777,
+      commitsByRef: syncCommitsFixture,
+      compareMap: syncExactCompareFixture,
+      expectedCommitStatusCount: 2,
+    });
+    assert.deepEqual(
+      gateMainSyncDispatchDualStatusRes.calls.createCommitStatus.map((s) => [s.context, s.state]),
+      [
+        ['capy/review-gate', 'success'],
+        ['Dual AI & Owner Review Gate', 'success'],
+      ]
+    );
+    assert.equal(
+      gateMainSyncDispatchDualStatusRes.calls.createCommitStatus[1].target_url,
+      'https://github.com/shthed/capy/actions/runs/777'
+    );
+    assert.equal(gateMainSyncDispatchDualStatusRes.calls.graphql.length >= 1, true);
+
+    const expectedSyncPassDesc = gateMainSyncDispatchDualStatusRes.status.description;
+    const gateMainSyncDispatchIdempotentRes = await runReviewGateCase({
+      prNumber: 737,
+      prAuthor: 'github-actions[bot]',
+      baseRef: 'beta',
+      headRef: 'sync/beta-from-main',
+      headSha: syncMergeSha,
+      labels: [],
+      aiCommentScore: null,
+      eventName: 'workflow_dispatch',
+      serverUrl: 'https://github.com',
+      runId: 778,
+      commitsByRef: syncCommitsFixture,
+      compareMap: syncExactCompareFixture,
+      commitStatuses: [
+        {
+          context: 'capy/review-gate',
+          state: 'success',
+          description: expectedSyncPassDesc,
+          target_url: 'https://github.com/shthed/capy/actions/runs/777',
+        },
+        {
+          context: 'Dual AI & Owner Review Gate',
+          state: 'success',
+          description: expectedSyncPassDesc,
+          target_url: 'https://github.com/shthed/capy/actions/runs/777',
+        },
+      ],
+      expectedCommitStatusCount: 0,
+    });
+    assert.equal(gateMainSyncDispatchIdempotentRes.calls.createCommitStatus.length, 0);
+
+    // Non-sync workflow_dispatch beta PR must emit only capy/review-gate (never Dual AI & Owner Review Gate commit status)
+    const gateNonSyncDispatchSingleStatusRes = await runReviewGateCase({
+      prNumber: 738,
+      prAuthor: 'github-actions[bot]',
+      baseRef: 'beta',
+      headRef: 'feature/normal-pr',
+      headSha: gateHeadSha,
+      eventName: 'workflow_dispatch',
+      serverUrl: 'https://github.com',
+      runId: 779,
+      expectedCommitStatusCount: 1,
+    });
+    assert.equal(gateNonSyncDispatchSingleStatusRes.status.context, 'capy/review-gate');
+    assert.equal(gateNonSyncDispatchSingleStatusRes.status.state, 'success');
+
+    // Hold fail-closed mirroring: if Dual AI & Owner Review Gate commit status already exists on headSha and a HOLD arrives, both statuses downgrade to failure
+    const gateMainSyncHoldDowngradeRes = await runReviewGateCase({
+      prNumber: 737,
+      prAuthor: 'github-actions[bot]',
+      baseRef: 'beta',
+      headRef: 'sync/beta-from-main',
+      headSha: syncMergeSha,
+      labels: [],
+      aiCommentScore: null,
+      eventName: 'issue_comment',
+      action: 'created',
+      commitsByRef: syncCommitsFixture,
+      compareMap: syncExactCompareFixture,
+      commitStatuses: [
+        {
+          context: 'Dual AI & Owner Review Gate',
+          state: 'success',
+          description: expectedSyncPassDesc,
+          target_url: 'https://github.com/shthed/capy/actions/runs/777',
+        },
+      ],
+      comments: [
+        {
+          id: 910,
+          user: { login: 'shthed' },
+          body: 'HOLD - block sync merge',
+          created_at: '2026-12-03T05:00:00Z',
+          updated_at: '2026-12-03T05:00:00Z',
+        },
+      ],
+      expectedCommitStatusCount: 2,
+    });
+    assert.deepEqual(
+      gateMainSyncHoldDowngradeRes.calls.createCommitStatus.map((s) => [s.context, s.state]),
+      [
+        ['capy/review-gate', 'failure'],
+        ['Dual AI & Owner Review Gate', 'failure'],
+      ]
+    );
+
+    // Hold recovery mirroring: if Dual AI & Owner Review Gate status previously failed/held on headSha and hold is resolved on a regular PR review/comment event, both statuses recover to success
+    const gateMainSyncHoldRecoveryRes = await runReviewGateCase({
+      prNumber: 737,
+      prAuthor: 'github-actions[bot]',
+      baseRef: 'beta',
+      headRef: 'sync/beta-from-main',
+      headSha: syncMergeSha,
+      labels: [],
+      aiCommentScore: null,
+      eventName: 'pull_request_review',
+      action: 'submitted',
+      commitsByRef: syncCommitsFixture,
+      compareMap: syncExactCompareFixture,
+      commitStatuses: [
+        {
+          context: 'Dual AI & Owner Review Gate',
+          state: 'failure',
+          description: 'Beta (no Owner approval needed): Blocked by Changes requested / hold',
+          target_url: 'https://github.com/shthed/capy/actions/runs/777',
+        },
+      ],
+      expectedCommitStatusCount: 2,
+    });
+    assert.deepEqual(
+      gateMainSyncHoldRecoveryRes.calls.createCommitStatus.map((s) => [s.context, s.state]),
+      [
+        ['capy/review-gate', 'success'],
+        ['Dual AI & Owner Review Gate', 'success'],
+      ]
+    );
+
+    // workflow_run closed-merged PR fallback ignores unmerged closed PRs and triggers post-merge beta workflows for merged sync PRs
+    const recentMergedAtIso = new Date(Date.now() - 60_000).toISOString();
+    const gateWorkflowRunClosedMergedFallbackRes = await runReviewGateCase({
+      eventName: 'workflow_run',
+      workflowRun: { head_sha: syncMergeSha, pull_requests: [] },
+      openPrs: [],
+      closedPrs: [
+        {
+          number: 720,
+          state: 'closed',
+          merged_at: null,
+          base: { ref: 'beta' },
+          head: { ref: 'sync/beta-from-main', sha: syncMergeSha },
+        },
+        {
+          number: 737,
+          state: 'closed',
+          merged_at: recentMergedAtIso,
+          base: { ref: 'beta' },
+          head: { ref: 'sync/beta-from-main', sha: syncMergeSha },
+        },
+      ],
+      prsByNumber: {
+        737: {
+          number: 737,
+          state: 'closed',
+          merged: true,
+          merged_at: recentMergedAtIso,
+          merged_by: { login: 'github-actions[bot]' },
+          base: { ref: 'beta' },
+          head: { ref: 'sync/beta-from-main', sha: syncMergeSha },
+        },
+      },
+      changedFiles: [{ filename: 'web/src/App.tsx' }],
+      expectedCommitStatusCount: 0,
+    });
+    assert.equal(gateWorkflowRunClosedMergedFallbackRes.calls.pullsList.length, 2);
+    assert.equal(gateWorkflowRunClosedMergedFallbackRes.calls.pullsList[1].state, 'closed');
+    assert.deepEqual(
+      gateWorkflowRunClosedMergedFallbackRes.calls.workflowDispatches.map((d) => ({
+        workflow_id: d.workflow_id,
+        ref: d.ref,
+        inputs: d.inputs,
+      })),
+      [
+        { workflow_id: 'deploy-branch.yml', ref: 'main', inputs: { target_branch: 'beta' } },
+        {
+          workflow_id: 'cleanup-closed-pr.yml',
+          ref: 'main',
+          inputs: { pr_number: '737', head_ref: 'sync/beta-from-main' },
+        },
+      ]
+    );
+
+    // workflow_run closed fallback ignores unmerged closed PRs completely
+    const gateWorkflowRunUnmergedClosedIgnoredRes = await runReviewGateCase({
+      eventName: 'workflow_run',
+      workflowRun: { head_sha: syncMergeSha, pull_requests: [] },
+      openPrs: [],
+      closedPrs: [
+        {
+          number: 720,
+          state: 'closed',
+          merged_at: null,
+          base: { ref: 'beta' },
+          head: { ref: 'sync/beta-from-main', sha: syncMergeSha },
+        },
+      ],
+      expectedCommitStatusCount: 0,
+    });
+    assert.equal(gateWorkflowRunUnmergedClosedIgnoredRes.calls.workflowDispatches.length, 0);
+    assert.equal(gateWorkflowRunUnmergedClosedIgnoredRes.calls.createCommitStatus.length, 0);
+
     logUnitPass('pr-review-gate.yml 100% AI score, checklist & hold/sync enforcement verified.');
     Object.assign(devShared, {
       AsyncFunction,

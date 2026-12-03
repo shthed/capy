@@ -31,6 +31,7 @@ import {
   XaiImageModelId,
 } from '../types';
 import { NativeBridge } from '../services/NativeBridge';
+import { useFocusTrap } from '../hooks/useFocusTrap';
 import { useIsomorphicLayoutEffect } from '../hooks/useLatest';
 import {
   DEFAULT_NANO_BANANA_MODEL,
@@ -348,6 +349,8 @@ export const InfiniteZoomToolbarButton: React.FC<InfiniteZoomToolbarButtonProps>
     } | null>(null);
     const triggerRef = useRef<HTMLButtonElement | null>(null);
     const popoverRef = useRef<HTMLDivElement | null>(null);
+
+    useFocusTrap(popoverRef, { isOpen: isOpen && !disabled });
 
     if (disabled !== prevDisabled) {
       setPrevDisabled(disabled);

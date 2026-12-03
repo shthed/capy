@@ -1,4 +1,5 @@
 import { base64ToUint8, uint8ToBase64 } from '../CapyCodec';
+import { reportSwallowed } from '../telemetry';
 import { SafeLocalStore } from '../storage/SafeLocalStore';
 import {
   APPLE_CLIENT_ID_STORAGE_KEY,
@@ -246,8 +247,8 @@ export function loadCachedAppleSession(): AppleCloudSession | null {
         sessionStorage.removeItem(scopedKey);
       }
     }
-  } catch {
-    // Ignore malformed sessionStorage payload
+  } catch (err) {
+    reportSwallowed('AppleCloudSyncClient.loadCachedSession', err);
   }
   return null;
 }
@@ -261,8 +262,8 @@ export function saveCachedAppleSession(session: AppleCloudSession): void {
     if (typeof sessionStorage !== 'undefined') {
       sessionStorage.setItem(scopedKey, JSON.stringify(validated));
     }
-  } catch {
-    // Ignore sessionStorage restrictions
+  } catch (err) {
+    reportSwallowed('AppleCloudSyncClient.saveCachedSession', err);
   }
 }
 
@@ -273,8 +274,8 @@ export function clearCachedAppleSession(): void {
     if (typeof sessionStorage !== 'undefined') {
       sessionStorage.removeItem(scopedKey);
     }
-  } catch {
-    // Ignore storage errors
+  } catch (err) {
+    reportSwallowed('AppleCloudSyncClient.clearCachedSession', err);
   }
 }
 
@@ -342,7 +343,8 @@ function decodeJwtPayloadSub(jwt?: string): string | null {
     const decoded = new TextDecoder().decode(base64ToUint8(padded));
     const parsed = JSON.parse(decoded) as { sub?: string };
     return typeof parsed.sub === 'string' && parsed.sub.trim() ? parsed.sub.trim() : null;
-  } catch {
+  } catch (err) {
+    reportSwallowed('AppleCloudSyncClient.decodeJwtPayloadSub', err);
     return null;
   }
 }
@@ -524,7 +526,8 @@ export class AppleCloudKitClient {
     if (!raw) return null;
     try {
       return JSON.parse(raw) as T;
-    } catch {
+    } catch (err) {
+      reportSwallowed('AppleCloudSyncClient.readJsonRecord', err, { recordName });
       return null;
     }
   }
@@ -538,7 +541,8 @@ export class AppleCloudKitClient {
     if (!raw) return null;
     try {
       return base64ToUint8(raw);
-    } catch {
+    } catch (err) {
+      reportSwallowed('AppleCloudSyncClient.readBinaryRecord', err, { recordName });
       return null;
     }
   }

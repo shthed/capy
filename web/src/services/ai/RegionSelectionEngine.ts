@@ -1,5 +1,5 @@
 import type { PaletteColor, Region } from '../../types';
-import type { SubdivisionBbox } from '../../engine/MaskedRegionSubdivider';
+import type { SubdivisionBbox } from '../../engine/MaskedLayerComposer';
 
 export interface RegionGridLike {
   readonly width: number;

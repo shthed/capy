@@ -28,6 +28,14 @@ import {
   validateFeedbackPayload,
 } from './feedbackProtocol';
 
+import {
+  buildAnalyticsCorsHeaders,
+  buildAnalyticsDataPoints,
+  isAllowedAnalyticsOrigin,
+  MAX_ANALYTICS_BODY_BYTES,
+  validateAnalyticsBatchPayload,
+} from './analyticsProtocol';
+
 interface SocketAttachment {
   roomCode: string;
   boundPlayerId?: string | null;
@@ -1497,6 +1505,100 @@ export default {
             corsHeaders
           );
         }
+      }
+
+      if (url.pathname === '/api/analytics') {
+        const origin = request.headers.get('Origin');
+        const originAllowed = isAllowedAnalyticsOrigin(origin, {
+          allowedExtraOrigins: env.ALLOWED_EXTRA_ORIGINS,
+          allowLocalhostOrigins: env.ALLOW_LOCALHOST_ORIGINS === 'true',
+        });
+        const corsHeaders = buildAnalyticsCorsHeaders(origin, originAllowed);
+
+        if (!originAllowed) {
+          return apiJsonResponse({ ok: false, error: 'Forbidden origin' }, 403, corsHeaders);
+        }
+
+        if (request.method === 'OPTIONS') {
+          return withApiSecurityHeaders(
+            new Response(null, {
+              status: 204,
+              headers: corsHeaders,
+            })
+          );
+        }
+
+        if (request.method !== 'POST') {
+          return apiJsonResponse({ ok: false, error: 'Method not allowed' }, 405, {
+            ...corsHeaders,
+            Allow: 'POST, OPTIONS',
+          });
+        }
+
+        const rateLimited = await checkApiRateLimit(
+          request,
+          env,
+          'analytics',
+          env.ANALYTICS_RATE_LIMITER ?? env.API_RATE_LIMITER,
+          corsHeaders
+        );
+        if (rateLimited) return rateLimited;
+
+        const contentType = (request.headers.get('Content-Type') || '').toLowerCase();
+        if (!contentType.includes('application/json') && !contentType.includes('text/plain')) {
+          return apiJsonResponse(
+            { ok: false, error: 'Expected application/json or text/plain content type.' },
+            415,
+            corsHeaders
+          );
+        }
+
+        const rawContentLength = request.headers.get('Content-Length');
+        if (rawContentLength !== null) {
+          const parsedLength = Number(rawContentLength);
+          if (Number.isFinite(parsedLength) && parsedLength > MAX_ANALYTICS_BODY_BYTES) {
+            return apiJsonResponse(
+              {
+                ok: false,
+                error: `Analytics payload exceeds the ${MAX_ANALYTICS_BODY_BYTES}-byte limit.`,
+              },
+              413,
+              corsHeaders
+            );
+          }
+        }
+
+        const bodyResult = await readBodyTextWithLimit(request, MAX_ANALYTICS_BODY_BYTES, 'Analytics');
+        if (!bodyResult.ok) {
+          return apiJsonResponse(
+            { ok: false, error: bodyResult.error },
+            bodyResult.status,
+            corsHeaders
+          );
+        }
+
+        const validation = validateAnalyticsBatchPayload(bodyResult.text);
+        if (!validation.ok) {
+          return apiJsonResponse(
+            { ok: false, error: validation.error },
+            validation.status,
+            corsHeaders
+          );
+        }
+
+        if (env.GAME_ANALYTICS) {
+          const points = buildAnalyticsDataPoints(validation.payload, request.cf?.country);
+          for (const point of points) {
+            env.GAME_ANALYTICS.writeDataPoint(point);
+          }
+        }
+
+        return withApiSecurityHeaders(
+          new Response(null, {
+            status: 204,
+            headers: corsHeaders,
+          })
+        );
       }
 
       if (url.pathname.startsWith('/api/')) {

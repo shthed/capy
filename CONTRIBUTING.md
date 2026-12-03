@@ -54,7 +54,7 @@ npm run test:sanity && npm run lint && npm run build && npm test
 - **Targeted fast test commands**:
   - `npm run test:unit`: Fast Vite SSR unit suites (zero Chromium).
   - `npm run test:e2e:smoke`: Fast (`~20s`) critical-path Playwright smoke E2E.
-  - `npm run test:e2e -- --suite=<name>`: Targeted Playwright suite (`boot`, `gameplay`, `coop`, `svg-coop`, `mobile`, `resilience`, `accessibility`, `storage`, `onboarding`, `offers`).
+  - `npm run test:e2e -- --suite=<name>`: Targeted Playwright suite (`boot`, `onboarding`, `offers`, `gameplay`, `coop`, `svg-coop`, `mobile`, `resilience`, `accessibility`, `storage`, `infinite-zoom`).
   - `npm test`: Full unit + parallel Playwright E2E suite.
 
 For documentation-only changes (`**.md`, `docs/**`), `npm run test:sanity` is sufficient.

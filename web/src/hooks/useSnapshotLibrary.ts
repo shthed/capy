@@ -23,6 +23,7 @@ import {
 import { DEFAULT_SETTINGS, StorageService } from '../services/StorageService';
 import { compressImageForStorage } from '../services/storage/ImageCompression';
 import { reportSwallowed } from '../services/telemetry';
+import { trackGameEvent } from '../services/GameAnalyticsService';
 import { NativeBridge } from '../services/NativeBridge';
 import { PlayerLifetimeStats, PlayerStatsService } from '../services/PlayerStatsService';
 import { GenerationCancelledError, PuzzleWorkerService } from '../services/PuzzleWorkerService';
@@ -133,7 +134,7 @@ function persistSnapshotSourceBlob(params: {
       }
       return StorageService.saveImageBlob(snapId, blob);
     })
-    .catch((err) => console.warn('Failed to persist source image blob:', err));
+    .catch((err) => reportSwallowed('useSnapshotLibrary.persistSourceImageBlob', err, { snapId }));
 }
 
 export interface UseSnapshotLibraryParams {
@@ -901,14 +902,17 @@ export function useSnapshotLibrary(params: UseSnapshotLibraryParams) {
         infiniteZoomOptions?.onFinished?.();
       };
 
-      let canvas: HTMLCanvasElement;
+      let canvas: HTMLCanvasElement | null = null;
       let snapId: string;
       try {
         canvas = document.createElement('canvas');
         canvas.width = img.naturalWidth || img.width;
         canvas.height = img.naturalHeight || img.height;
         const ctx =
-          canvas.getContext('2d', { willReadFrequently: true }) || canvas.getContext('2d')!;
+          canvas.getContext('2d', { willReadFrequently: true }) || canvas.getContext('2d');
+        if (!ctx) {
+          throw new Error('CANVAS_2D_CONTEXT_UNAVAILABLE');
+        }
         ctx.drawImage(img, 0, 0);
 
         snapId = existingSnapshotId || crypto.randomUUID();
@@ -956,6 +960,10 @@ export function useSnapshotLibrary(params: UseSnapshotLibraryParams) {
         }
       } catch (err) {
         console.error('Failed to prepare puzzle generation:', err);
+        if (canvas) {
+          canvas.width = 0;
+          canvas.height = 0;
+        }
         if (transitionSeq === snapshotTransitionSeqRef.current) {
           setLoadingStatus('Failed to generate puzzle.');
           abortFailedTransition();
@@ -1034,6 +1042,10 @@ export function useSnapshotLibrary(params: UseSnapshotLibraryParams) {
             setIsLoading(false);
           }
         } finally {
+          if (canvas) {
+            canvas.width = 0;
+            canvas.height = 0;
+          }
           if (transitionSeq === snapshotTransitionSeqRef.current && snapshotTransitioningRef.current) {
             clearPendingViewportSave();
             snapshotTransitioningRef.current = false;
@@ -1104,16 +1116,22 @@ export function useSnapshotLibrary(params: UseSnapshotLibraryParams) {
       const reader = new FileReader();
       reader.onerror = () => {
         console.warn('Failed to read selected image file');
+        trackGameEvent('photo_import', { contextPrimary: 'error', contextSecondary: 'read' });
       };
       reader.onload = (event) => {
         const img = new Image();
         img.onerror = () => {
           console.warn('Failed to decode selected image file');
+          trackGameEvent('photo_import', { contextPrimary: 'error', contextSecondary: 'decode' });
         };
         img.onload = () => {
           const title = file.name.replace(/\.[^/.]+$/, '');
           markTutorialActionTried('create_gallery');
           triggerFeatureOffer('photo_upload');
+          trackGameEvent('photo_import', {
+            contextPrimary: 'ok',
+            contextSecondary: settings.generatorConfig.preset ?? 'medium',
+          });
           void loadArtworkFromImage(
             img,
             title,
@@ -1654,7 +1672,10 @@ export function useSnapshotLibrary(params: UseSnapshotLibraryParams) {
               const archiveUrl = prebakedSnapshotId
                 ? './assets/daily_saves.capy'
                 : './assets/sample_saves.capy';
-              const bundleResp = await fetch(archiveUrl).catch(() => null);
+              const bundleResp = await fetch(archiveUrl).catch((err) => {
+                reportSwallowed('App.fetchPrebakedSampleArchive', err, { archiveUrl });
+                return null;
+              });
               if (sampleSeq !== snapshotTransitionSeqRef.current) return;
               if (bundleResp && bundleResp.ok) {
                 await StorageService.importSnapshotData(await bundleResp.arrayBuffer(), {

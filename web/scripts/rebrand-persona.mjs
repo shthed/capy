@@ -59,6 +59,8 @@ export const SKIP_COPY_DIR_NAMES = new Set([
   'build',
 ]);
 
+export const SKIP_COPY_RELATIVE_PATHS = new Set(['app/src/main/assets/www']);
+
 const TEXT_EXTENSIONS = new Set([
   '.md',
   '.html',
@@ -89,6 +91,28 @@ const TEXT_FILENAMES = new Set([
   'LICENSE',
   '_redirects',
   '_headers',
+]);
+
+export const BINARY_ASSET_EXTENSIONS = new Set([
+  '.capy',
+  '.gz',
+  '.zip',
+  '.jar',
+  '.apk',
+  '.aab',
+  '.png',
+  '.webp',
+  '.jpg',
+  '.jpeg',
+  '.gif',
+  '.ico',
+  '.woff',
+  '.woff2',
+  '.ttf',
+  '.otf',
+  '.mp3',
+  '.wav',
+  '.ogg',
 ]);
 
 export const FORBIDDEN_PERSONA_REGEX =
@@ -290,6 +314,10 @@ function isTextFile(filePath) {
   return TEXT_EXTENSIONS.has(path.extname(base).toLowerCase());
 }
 
+function isBinaryAssetFile(filePath) {
+  return BINARY_ASSET_EXTENSIONS.has(path.extname(filePath).toLowerCase());
+}
+
 export function assertZeroSourcePersonaLeak(stageDir) {
   for (const devOnlyRel of DEV_ONLY_RELATIVE_PATHS) {
     const devOnlyAbs = path.join(stageDir, devOnlyRel);
@@ -305,6 +333,7 @@ export function assertZeroSourcePersonaLeak(stageDir) {
       if (SKIP_COPY_DIR_NAMES.has(entry.name)) continue;
       const fullPath = path.join(currentDir, entry.name);
       const rel = path.relative(stageDir, fullPath).replace(/\\/g, '/');
+      if (SKIP_COPY_RELATIVE_PATHS.has(rel)) continue;
       const pathMatch = rel.match(FORBIDDEN_PERSONA_REGEX);
       if (pathMatch) {
         throw new Error(`Forbidden persona token "${pathMatch[0]}" leaked in path ${rel}`);
@@ -315,6 +344,7 @@ export function assertZeroSourcePersonaLeak(stageDir) {
       }
       if (!entry.isFile()) continue;
       scannedFiles++;
+      if (isBinaryAssetFile(fullPath)) continue;
       const rawBytes = fs.readFileSync(fullPath);
       const latin1 = rawBytes.toString('latin1');
       const match = latin1.match(FORBIDDEN_PERSONA_REGEX);
@@ -351,7 +381,7 @@ export function exportCleanPersonaStage({ repoRoot = REPO_ROOT, stageDir, histor
       if (SKIP_COPY_DIR_NAMES.has(entry.name)) continue;
       const srcPath = path.join(srcDir, entry.name);
       const relPath = path.relative(resolvedRoot, srcPath).replace(/\\/g, '/');
-      if (DEV_ONLY_RELATIVE_PATHS.has(relPath)) continue;
+      if (DEV_ONLY_RELATIVE_PATHS.has(relPath) || SKIP_COPY_RELATIVE_PATHS.has(relPath)) continue;
       if (historicalScrub && FORBIDDEN_PERSONA_REGEX.test(relPath)) continue;
 
       const dstPath = path.join(dstDir, entry.name);
