@@ -2,10 +2,16 @@ import { reportSwallowed } from '../telemetry';
 import {
   BackupCandidateValidator,
   clearWithBackup,
+  extractObjectTimestamp,
+  getLocalStorageRef,
   getMaxPersistedObjectTimestamp,
+  getNativeBridgeRef,
+  hasPendingWriteForKey,
   loadRawWithBackupFallback,
+  registerStorageCacheInvalidator,
   writeLocalAndScheduleBackup,
 } from './BackupEngine';
+import { SafeLocalStore } from './SafeLocalStore';
 import { ACTIVE_STATE_KEY, resolveScopedBackupKey, resolveScopedStorageKey } from './StorageKeys';
 
 export interface ActiveSessionState {
@@ -138,19 +144,96 @@ export function tryParseActiveState(raw: string | null): {
 
 const ACTIVE_STATE_VALIDATOR: BackupCandidateValidator = {
   isValidActiveStateRaw: (trimmedRaw: string) => tryParseActiveState(trimmedRaw).status === 'ok',
+  isValidActiveStateObject: (rec: Record<string, unknown>) => validateActiveStateRecord(rec),
 };
+
+interface ActiveStateReadCache {
+  storageKey: string;
+  backupKey: string;
+  localRaw: string;
+  storageRef: Storage | null;
+  bridgeRef: unknown;
+  maxTs: number;
+  state: ActiveSessionState;
+}
+
+let activeStateCache: ActiveStateReadCache | null = null;
+registerStorageCacheInvalidator(() => {
+  activeStateCache = null;
+});
+
+function cloneActiveSessionState(state: ActiveSessionState): ActiveSessionState {
+  return {
+    ...state,
+    filledRegionIds: Array.isArray(state.filledRegionIds) ? state.filledRegionIds.slice() : [],
+    ...(state.paintedRegionColors
+      ? { paintedRegionColors: { ...state.paintedRegionColors } }
+      : {}),
+  };
+}
+
+function getFreshActiveStateCache(
+  storageKey: string,
+  backupKey: string
+): ActiveStateReadCache | null {
+  if (!activeStateCache) return null;
+  if (
+    activeStateCache.storageKey !== storageKey ||
+    activeStateCache.backupKey !== backupKey ||
+    hasPendingWriteForKey(storageKey, backupKey, activeStateCache.localRaw) ||
+    activeStateCache.storageRef !== getLocalStorageRef() ||
+    activeStateCache.bridgeRef !== getNativeBridgeRef()
+  ) {
+    return null;
+  }
+  const currentLocal = SafeLocalStore.getItem(storageKey);
+  if (typeof currentLocal !== 'string' || currentLocal !== activeStateCache.localRaw) {
+    return null;
+  }
+  return activeStateCache;
+}
 
 export function loadActiveState(): ActiveSessionState | null {
   try {
-    const raw = loadRawWithBackupFallback(
-      resolveScopedStorageKey(ACTIVE_STATE_KEY),
-      resolveScopedBackupKey(ACTIVE_STATE_KEY),
-      'activeState',
-      ACTIVE_STATE_VALIDATOR
-    );
-    if (!raw) return null;
+    const storageKey = resolveScopedStorageKey(ACTIVE_STATE_KEY);
+    const backupKey = resolveScopedBackupKey(ACTIVE_STATE_KEY);
+    const cached = getFreshActiveStateCache(storageKey, backupKey);
+    if (cached) {
+      return cloneActiveSessionState(cached.state);
+    }
+    const raw = loadRawWithBackupFallback(storageKey, backupKey, 'activeState', ACTIVE_STATE_VALIDATOR);
+    if (!raw) {
+      activeStateCache = null;
+      return null;
+    }
     const parsedRes = tryParseActiveState(raw);
-    if (parsedRes.status !== 'ok' || !parsedRes.state) return null;
+    if (parsedRes.status !== 'ok' || !parsedRes.state) {
+      activeStateCache = null;
+      return null;
+    }
+    const currentLocal = SafeLocalStore.getItem(storageKey);
+    if (
+      typeof currentLocal === 'string' &&
+      currentLocal === raw &&
+      !hasPendingWriteForKey(storageKey, backupKey, raw)
+    ) {
+      let parsedMaxTs = 0;
+      try {
+        const rec = JSON.parse(raw) as Record<string, unknown>;
+        parsedMaxTs = extractObjectTimestamp(rec);
+      } catch {
+        parsedMaxTs = parsedRes.state.updatedAt ?? 0;
+      }
+      activeStateCache = {
+        storageKey,
+        backupKey,
+        localRaw: raw,
+        storageRef: getLocalStorageRef(),
+        bridgeRef: getNativeBridgeRef(),
+        maxTs: parsedMaxTs,
+        state: cloneActiveSessionState(parsedRes.state),
+      };
+    }
     return parsedRes.state;
   } catch (err) {
     reportSwallowed('ActiveSessionStorage.loadActiveState', err);
@@ -162,30 +245,59 @@ export function saveActiveState(state: ActiveSessionState): void {
   try {
     const storageKey = resolveScopedStorageKey(ACTIVE_STATE_KEY);
     const backupKey = resolveScopedBackupKey(ACTIVE_STATE_KEY);
+    const cached = getFreshActiveStateCache(storageKey, backupKey);
     const existing =
-      state.resetEpoch === undefined && state.activeSnapshotId ? loadActiveState() : null;
+      state.resetEpoch === undefined && state.activeSnapshotId
+        ? cached
+          ? cached.state
+          : loadActiveState()
+        : null;
     const effectiveEpoch =
       state.resetEpoch !== undefined
         ? state.resetEpoch
         : existing?.activeSnapshotId === state.activeSnapshotId
           ? existing.resetEpoch
           : undefined;
-    const basePayload =
-      effectiveEpoch !== undefined && effectiveEpoch > 0
-        ? { ...state, resetEpoch: effectiveEpoch }
-        : { ...state };
+    const basePayload: ActiveSessionState = { ...state };
+    if (effectiveEpoch !== undefined && effectiveEpoch > 0) {
+      basePayload.resetEpoch = effectiveEpoch;
+    } else {
+      delete basePayload.resetEpoch;
+    }
     const now = Date.now();
-    const prevSavedAt = getMaxPersistedObjectTimestamp(storageKey, backupKey);
+    const prevSavedAt = cached ? cached.maxTs : getMaxPersistedObjectTimestamp(storageKey, backupKey);
     const savedAt = prevSavedAt >= now ? prevSavedAt + 1 : now;
     const payload = { ...basePayload, savedAt };
     const serialized = JSON.stringify(payload);
     writeLocalAndScheduleBackup(storageKey, backupKey, serialized);
+    const currentLocal = SafeLocalStore.getItem(storageKey);
+    const payloadRec = payload as unknown as Record<string, unknown>;
+    if (
+      typeof currentLocal === 'string' &&
+      currentLocal === serialized &&
+      !hasPendingWriteForKey(storageKey, backupKey, serialized) &&
+      validateActiveStateRecord(payloadRec)
+    ) {
+      activeStateCache = {
+        storageKey,
+        backupKey,
+        localRaw: serialized,
+        storageRef: getLocalStorageRef(),
+        bridgeRef: getNativeBridgeRef(),
+        maxTs: savedAt,
+        state: cloneActiveSessionState(normalizeActiveStateRecord(payloadRec)),
+      };
+    } else {
+      activeStateCache = null;
+    }
   } catch (err) {
+    activeStateCache = null;
     reportSwallowed('ActiveSessionStorage.saveActiveState', err);
   }
 }
 
 export function clearActiveState(): void {
+  activeStateCache = null;
   clearWithBackup(
     resolveScopedStorageKey(ACTIVE_STATE_KEY),
     resolveScopedBackupKey(ACTIVE_STATE_KEY)

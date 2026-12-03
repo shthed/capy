@@ -50,16 +50,27 @@ export interface SelectionMetrics {
 
 const HEX_6_RE = /^#[0-9A-Fa-f]{6}$/;
 
+const cachedRegionByIdMaps = new WeakMap<
+  RegionGridLike,
+  { map: Map<number, Region>; regionCount: number }
+>();
+
 export function buildRegionByIdMap(puzzle: RegionGridLike): Map<number, Region> {
-  const map = new Map<number, Region>();
   if (!puzzle || !Array.isArray(puzzle.regions)) {
-    return map;
+    return new Map<number, Region>();
   }
+  const regionCount = puzzle.regions.length;
+  const cached = cachedRegionByIdMaps.get(puzzle);
+  if (cached && cached.regionCount === regionCount) {
+    return cached.map;
+  }
+  const map = new Map<number, Region>();
   for (const reg of puzzle.regions) {
     if (reg && Number.isInteger(reg.id) && reg.id > 0) {
       map.set(reg.id, reg);
     }
   }
+  cachedRegionByIdMaps.set(puzzle, { map, regionCount });
   return map;
 }
 

@@ -594,6 +594,16 @@ export function computeRegionDragSelection(
   candidateIds: ReadonlySet<number>
 ): { nextSelected: Set<number>; nextLayerId: string | null; changed: boolean } | null {
   if (candidateIds.size === 0) return null;
+  if (curSelected.size > 0) {
+    let hasNewCandidate = false;
+    for (const id of candidateIds) {
+      if (!curSelected.has(id)) {
+        hasNewCandidate = true;
+        break;
+      }
+    }
+    if (!hasNewCandidate) return null;
+  }
   let targetLayerId = curLayerId;
 
   if (curSelected.size === 0) {
@@ -1145,12 +1155,15 @@ export async function runZoomInCommitPipeline(
       isFree
     );
 
+    const nextLiveImagesForPreview = new Map(previousLayerImages);
+    nextLiveImagesForPreview.set(imageBlobKey, layerImg);
     const previewUrl = await renderHydratedPreview(
       embedResult.puzzle,
       baseImage,
       nextFilled,
       nextPainted,
-      'InfiniteZoom.zoomInPreview'
+      'InfiniteZoom.zoomInPreview',
+      nextLiveImagesForPreview
     );
     if (isAborted()) {
       await rollbackAbortedLayerPersist({
@@ -1474,12 +1487,15 @@ export async function runZoomOutCommitPipeline(
     const previousViewport = { ...liveState.viewport };
     const previousBlobUrl = liveState.activeBlobUrl;
 
+    const nextLiveImagesForPreview = new Map(previousLayerImages);
+    nextLiveImagesForPreview.set(previousRootImageBlobKey, prevRootImg);
     const previewUrl = await renderHydratedPreview(
       wrapResult.puzzle,
       outerImg,
       preservedFilled,
       preservedPainted,
-      'InfiniteZoom.zoomOutPreview'
+      'InfiniteZoom.zoomOutPreview',
+      nextLiveImagesForPreview
     );
     if (isAborted()) {
       await rollbackAbortedLayerPersist({

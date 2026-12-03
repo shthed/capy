@@ -352,7 +352,21 @@ export function usePaintController(params: UsePaintControllerParams) {
               isFreeColorPuzzle
             ),
           onSetSnapshots: setSnapshots,
-          onSaveActiveState: (state) => StorageService.saveActiveState(state),
+          onSaveActiveState: (state) => {
+            let snapEpoch: number | undefined;
+            if (state.resetEpoch === undefined && state.activeSnapshotId) {
+              const cached = StorageService.loadSnapshots().find(
+                (s) => s.id === state.activeSnapshotId
+              );
+              if (cached) {
+                snapEpoch = cached.resetEpoch ?? 0;
+              }
+            }
+            StorageService.saveActiveState({
+              ...state,
+              ...(snapEpoch !== undefined ? { resetEpoch: snapEpoch } : {}),
+            });
+          },
         }
       );
     },

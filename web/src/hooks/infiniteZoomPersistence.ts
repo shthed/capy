@@ -10,7 +10,12 @@ import {
 import { StorageService } from '../services/StorageService';
 import { deleteOrphanedEntries } from '../services/storage/IndexedDbStore';
 import { getTotalRegionCount, isSafeLayerId } from '../engine/UnifiedPuzzleLayers';
-import { generatePreviewDataUrl, hasCutoutExteriorMask } from '../services/artworkExporter';
+import {
+  computePreviewDimensions,
+  generatePreviewDataUrl,
+  hasCutoutExteriorMask,
+  LayerCanvasImageSource,
+} from '../services/artworkExporter';
 import { reportSwallowed } from '../services/telemetry';
 import type { RegionGridLike, SelectionBbox } from '../services/ai/RegionSelectionEngine';
 import { INFILL_CONTEXT_PAD_RATIO } from '../services/ai/SeamCompositor';
@@ -342,9 +347,18 @@ export async function renderHydratedPreview(
   rootImage: HTMLImageElement,
   filled: Set<number>,
   painted: Map<number, number>,
-  scope: string
+  scope: string,
+  liveLayerImages?: ReadonlyMap<string, LayerCanvasImageSource>
 ): Promise<string> {
-  const hydrated = await hydrateLayerImagesForPuzzle(puzzle, scope);
+  const previewDims = computePreviewDimensions(puzzle.width, puzzle.height, 320);
+  const targetScale = Math.min(
+    previewDims.width / Math.max(1, puzzle.width),
+    previewDims.height / Math.max(1, puzzle.height)
+  );
+  const hydrated = await hydrateLayerImagesForPuzzle(puzzle, scope, {
+    existingImages: liveLayerImages,
+    targetScale,
+  });
   try {
     return generatePreviewDataUrl(puzzle, rootImage, filled, painted, hydrated.layerImages);
   } finally {
@@ -1521,7 +1535,8 @@ export async function restoreUndoSubdivisionPersistence(
       snap.sourceImage,
       snap.filledRegionIds,
       snap.paintedRegionColors,
-      'InfiniteZoom.undoPreview'
+      'InfiniteZoom.undoPreview',
+      snap.previousLayerImages
     );
   }
 

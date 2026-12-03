@@ -83,6 +83,15 @@ export interface SafeLocalWriteOptions {
 }
 
 export const SafeLocalStore = {
+  getLocalStorageRef(): Storage | null {
+    try {
+      return typeof localStorage !== 'undefined' && localStorage !== null ? localStorage : null;
+    } catch (err) {
+      reportSwallowed('SafeLocalStore.getLocalStorageRef', err);
+      return null;
+    }
+  },
+
   hasLocalStorage(): boolean {
     try {
       return typeof localStorage !== 'undefined' && localStorage !== null;
