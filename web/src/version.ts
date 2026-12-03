@@ -1,4 +1,4 @@
-import pkg from '../package.json';
+import { version as PACKAGE_VERSION } from '../package.json';
 
 export interface SemVerParts {
   major: number;
@@ -34,8 +34,8 @@ export function computeAndroidVersionCode(version: string): number {
   return major * 10000 + minor * 100 + patch;
 }
 
-export const APP_VERSION: string = pkg.version;
-export const APP_VERSION_CODE: number = computeAndroidVersionCode(pkg.version);
+export const APP_VERSION: string = PACKAGE_VERSION;
+export const APP_VERSION_CODE: number = computeAndroidVersionCode(PACKAGE_VERSION);
 
 export type ReleaseChannel = 'stable' | 'beta' | 'alpha' | 'dev';
 

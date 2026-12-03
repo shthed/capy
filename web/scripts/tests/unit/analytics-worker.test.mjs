@@ -550,7 +550,7 @@ export async function runAnalyticsWorkerTests(vite) {
       if (prevAndroid === undefined) delete mockWin.CapyAndroid;
       else mockWin.CapyAndroid = prevAndroid;
 
-      // Failed flushGameAnalytics responses/errors requeue events for retry
+      // Transient 429/5xx/network flush errors requeue events; non-transient 4xx drops them
       clientMod.resetGameAnalyticsForTest();
       clientMod.configureGameAnalytics({ enabled: true });
       clientMod.trackGameEvent('tutorial_complete', {}, prodRuntime);
@@ -562,7 +562,16 @@ export async function runAnalyticsWorkerTests(vite) {
       assert.equal(
         clientMod.getQueuedAnalyticsEventsForTest().length,
         1,
-        'Failed 503 flush must requeue pending events for next attempt'
+        'Transient 503 flush must requeue pending events for next attempt'
+      );
+      const rateLimitFlush = await clientMod.flushGameAnalytics(false, prodRuntime, async () =>
+        new Response(null, { status: 429 })
+      );
+      assert.equal(rateLimitFlush, false);
+      assert.equal(
+        clientMod.getQueuedAnalyticsEventsForTest().length,
+        1,
+        'Transient 429 flush must requeue pending events for next attempt'
       );
       const rejectFlush = await clientMod.flushGameAnalytics(false, prodRuntime, async () => {
         throw new Error('offline');
@@ -573,8 +582,24 @@ export async function runAnalyticsWorkerTests(vite) {
         1,
         'Network-error flush must retain queued events'
       );
+      clientMod.resetGameAnalyticsForTest();
+      clientMod.configureGameAnalytics({ enabled: true });
+      for (const permanentStatus of [400, 413]) {
+        clientMod.trackGameEvent('tutorial_complete', {}, prodRuntime);
+        assert.equal(clientMod.getQueuedAnalyticsEventsForTest().length, 1);
+        const badFlush = await clientMod.flushGameAnalytics(false, prodRuntime, async () =>
+          new Response(null, { status: permanentStatus })
+        );
+        assert.equal(badFlush, false);
+        assert.equal(
+          clientMod.getQueuedAnalyticsEventsForTest().length,
+          0,
+          `Permanent HTTP ${permanentStatus} flush must drop malformed batch instead of requeuing forever`
+        );
+      }
 
-      // Stub gtag dataLayer proxy caps queued stub entries === 200 when real gtag.js is absent
+      // Stub gtag dataLayer proxy caps queued stub entries === 200 when unhydrated,
+      // then resumes forwarding once gtag.js replaces dataLayer.push with its own processor
       delete mockWin.gtag;
       mockWin.dataLayer = [];
       clientMod.resetGameAnalyticsForTest();
@@ -585,7 +610,18 @@ export async function runAnalyticsWorkerTests(vite) {
       assert.equal(
         mockWin.dataLayer.length,
         200,
-        `Stub dataLayer proxy must cap at exactly 200 entries, got ${mockWin.dataLayer.length}`
+        `Stub dataLayer proxy must cap unhydrated queue at exactly 200 entries, got ${mockWin.dataLayer.length}`
+      );
+      const hydratedPushes = [];
+      mockWin.dataLayer.push = function hydratedPush(...args) {
+        hydratedPushes.push(args[0]);
+        return Array.prototype.push.apply(this, args);
+      };
+      clientMod.trackGameEvent('menu_action', { contextPrimary: 'after_hydration' }, gaRuntime);
+      assert.equal(
+        hydratedPushes.length,
+        1,
+        'Once gtag.js replaces dataLayer.push, existing window.gtag proxy must forward events past 200'
       );
     } finally {
       clientMod.resetGameAnalyticsForTest();

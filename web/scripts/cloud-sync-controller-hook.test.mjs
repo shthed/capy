@@ -169,6 +169,12 @@ export async function runCloudSyncControllerHookTests(vite) {
   // 1. Pure utility helpers
   assert.equal(buildAutoSyncProgressKey(null, 5, 2), '');
   assert.equal(buildAutoSyncProgressKey('snap-1', 5, 2), 'snap-1:5:2');
+  assert.equal(buildAutoSyncProgressKey('snap-1', 5, 2, 0), 'snap-1:5:2');
+  assert.equal(
+    buildAutoSyncProgressKey('snap-1', 5, 2, 3),
+    'snap-1:5:2:3',
+    'Free-Color recolor revision must advance auto-sync dirty key even when counts stay fixed'
+  );
 
   assert.equal(
     resolveSnapshotSampleUri({ sampleAssetPath: './assets/samples/a.png' }),
@@ -899,6 +905,75 @@ export async function runCloudSyncControllerHookTests(vite) {
       {},
       'syncFullLibrary must receive cleared paintedRegionColors after local empty reset'
     );
+
+    // 6b. Mid-flight signOut aborts reconciliation, snapshot mutation, and success haptic cleanly
+    let signedInMidFlight = true;
+    let appliedSnapshotsAfterSignOut = 0;
+    let reconciledAfterSignOut = 0;
+    let hapticAfterSignOut = 0;
+    let syncProgressCalledAfterSignOut = 0;
+    const midFlightSummary = await executeSingleSyncPass({
+      cloudSave: {
+        ...cloudSave,
+        async syncFullLibrary() {
+          signedInMidFlight = false;
+          return {
+            syncedAt: 9600,
+            totalSavesSynced: 1,
+            importedSavesFromCloud: 0,
+            mergedRegionsFromCloud: 2,
+            pushedToCloud: true,
+            cloudBackend: 'google_drive_appdata',
+          };
+        },
+        async syncProgress() {
+          syncProgressCalledAfterSignOut += 1;
+          return {
+            slotKey: 'k',
+            mergedDelta: null,
+            addedFromCloud: 0,
+            pushedToCloud: false,
+            syncedAt: 9600,
+          };
+        },
+      },
+      controller,
+      getLiveState: () => ({
+        puzzle,
+        activeSnapshotId: 'snap-reset-flush',
+        activeSave: makeSnapshot({ id: 'snap-reset-flush', resetEpoch: 2 }),
+        activeTitle: 'Sign-out Guard Test',
+        filledRegionIds: new Set(),
+        paintedRegionColors: new Map(),
+        isFreeColorMode: false,
+        activeColorId: 1,
+        hapticsEnabled: true,
+      }),
+      getViewport: () => ({ zoomScale: 1, panOffsetX: 0, panOffsetY: 0 }),
+      getValidRegionIds: () => new Set([101, 102, 103]),
+      isSnapshotTransitioning: () => false,
+      getTransitionSeq: () => 1,
+      getAuthIdentity: () => ({
+        playerId: signedInMidFlight ? 'user-a' : 'guest-1',
+        isAuthenticated: signedInMidFlight,
+      }),
+      storage,
+      haptic: () => {
+        hapticAfterSignOut += 1;
+      },
+      now: () => 9600,
+      applySnapshots: () => {
+        appliedSnapshotsAfterSignOut += 1;
+      },
+      applyReconciledActiveSlot: () => {
+        reconciledAfterSignOut += 1;
+      },
+    });
+    assert.equal(syncProgressCalledAfterSignOut, 0);
+    assert.equal(appliedSnapshotsAfterSignOut, 0);
+    assert.equal(reconciledAfterSignOut, 0);
+    assert.equal(hapticAfterSignOut, 0);
+    assert.equal(midFlightSummary.addedFromCloud, 0);
   }
 
   // 7. Auth state transitions, signOut() cross-account isolation, and startup auto-sign-in

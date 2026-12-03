@@ -464,6 +464,58 @@ export async function runCoopSessionHookTests(vite) {
     setSnapshots: () => {},
   });
 
+  // 5e. handleCoopWelcomeTokenAction: epochAdvanced resets undo/redo/hint state
+  {
+    const epochResetToken = await encodeProgressDeltaToken({
+      version: 2,
+      sourceRef: { kind: 'sample', uri: sample0.assetPath },
+      filledRegionIds: [103],
+      resetEpoch: 3,
+      updatedAt: 9000,
+    });
+    const epochLiveCoopRef = {
+      current: {
+        puzzle,
+        activeSnapshotId: null,
+        activeSave: {
+          id: 'snap-epoch',
+          title: sample0.title,
+          sampleAssetPath: sample0.assetPath,
+          resetEpoch: 1,
+        },
+        activeTitle: sample0.title,
+        filledRegionIds: new Set([101, 102]),
+        paintedRegionColors: new Map([[101, 1]]),
+        isFreeColorMode: false,
+        activeColorId: 1,
+        settings: { paletteSort: 'NUMBER' },
+      },
+    };
+    const undoSyncCalls = [];
+    const redoSyncCalls = [];
+    const hintSetCalls = [];
+    let epochResetHookCalls = 0;
+    await handleCoopWelcomeTokenAction(epochResetToken, {
+      liveCoopRef: epochLiveCoopRef,
+      viewportRef: { current: { zoomScale: 1, panOffsetX: 0, panOffsetY: 0 } },
+      loadSampleFromPrebakedOrGenerate: async () => {},
+      setFilledRegionIds: () => {},
+      setPaintedRegionColors: () => {},
+      setActiveColorId: () => {},
+      setSnapshots: () => {},
+      syncUndoStack: (next) => undoSyncCalls.push(next),
+      syncRedoStack: (next) => redoSyncCalls.push(next),
+      setHintRegionId: (next) => hintSetCalls.push(next),
+      onEpochAdvancedReset: () => {
+        epochResetHookCalls += 1;
+      },
+    });
+    assert.deepEqual(undoSyncCalls, [[]]);
+    assert.deepEqual(redoSyncCalls, [[]]);
+    assert.deepEqual(hintSetCalls, [null]);
+    assert.equal(epochResetHookCalls, 1);
+  }
+
   // 6. emitCoopPaintToRoom & emitCoopUnfillToRoom
   const room = makeMockRealtimeRoom(null);
   const auth = makeMockAuth('player-abc');

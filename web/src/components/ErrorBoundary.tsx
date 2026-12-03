@@ -7,6 +7,7 @@ import { reportSwallowed, sanitizeNonPiiMessage } from '../services/telemetry';
 export interface ErrorBoundaryProps {
   children: React.ReactNode;
   fallbackTitle?: string;
+  variant?: 'fullscreen' | 'overlay';
   onReset?: () => void;
   onExportBackup?: () => Promise<'binary' | 'json'>;
 }
@@ -131,7 +132,11 @@ export class ErrorBoundary extends React.Component<ErrorBoundaryProps, ErrorBoun
       <div
         data-testid="app-error-boundary"
         role="alert"
-        className="min-h-[100dvh] w-full bg-slate-950 text-slate-100 flex items-center justify-center p-4"
+        className={
+          this.props.variant === 'overlay'
+            ? 'fixed inset-0 z-[70] w-full h-[100dvh] bg-slate-950/95 text-slate-100 flex items-center justify-center p-4 backdrop-blur-sm'
+            : 'min-h-[100dvh] w-full bg-slate-950 text-slate-100 flex items-center justify-center p-4'
+        }
       >
         <div className="w-full max-w-md rounded-2xl border border-slate-800 bg-slate-900/95 p-5 shadow-2xl space-y-4">
           <div className="flex items-start gap-3">

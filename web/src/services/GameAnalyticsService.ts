@@ -84,7 +84,7 @@ const eventQueue: QueuedAnalyticsEvent[] = [];
 const reportedErrorScopes = new Set<string>();
 let lifecycleCleanup: (() => void) | null = null;
 
-type GtagFn = ((...args: unknown[]) => void) & { __capyGtagProxy?: boolean };
+type GtagFn = (...args: unknown[]) => void;
 
 const MAX_STUB_DATALAYER_ENTRIES = 200;
 
@@ -139,15 +139,18 @@ export function ensureGa4Initialized(runtime?: AnalyticsRuntimeEnv): string | nu
       const proxy: GtagFn = function gtagProxy() {
         const layer = win.dataLayer;
         if (!Array.isArray(layer)) return;
-        // Cap queued proxy payloads when gtag.js is blocked so long sessions never grow memory unboundedly
-        if (proxy.__capyGtagProxy && layer.length >= MAX_STUB_DATALAYER_ENTRIES) {
+        // Cap queued stub entries only while dataLayer.push is still the unhydrated Array prototype method;
+        // real gtag.js replaces layer.push with its own processor while keeping window.gtag.
+        const isUnhydratedStub =
+          layer.push === Array.prototype.push &&
+          !Object.prototype.hasOwnProperty.call(layer, 'push');
+        if (isUnhydratedStub && layer.length >= MAX_STUB_DATALAYER_ENTRIES) {
           return;
         }
         // gtag.js requires pushing the native Arguments object into window.dataLayer
         // eslint-disable-next-line prefer-rest-params
         layer.push(arguments);
       };
-      proxy.__capyGtagProxy = true;
       win.gtag = proxy;
     }
 
@@ -619,7 +622,7 @@ export async function flushGameAnalytics(
       keepalive: true,
       credentials: 'omit',
     });
-    if (!res.ok) {
+    if (!res.ok && (res.status === 408 || res.status === 429 || res.status >= 500)) {
       requeueFailedBatch(batch);
     }
     return res.ok;

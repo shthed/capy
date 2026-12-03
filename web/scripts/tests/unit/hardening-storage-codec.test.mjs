@@ -163,15 +163,15 @@ export async function runHardeningStorageCodecTests(vite) {
           globalThis.window.CapyAndroid.saveBackup = origSaveBackup;
         }
 
-        // MainActivity.kt onPageStarted must call bridge.setModalOpen(false) before updating isTrustedPageLoaded
+        // MainActivity.kt onPageStarted must call bridge.resetModalState() before updating isTrustedPageLoaded
         const mainActivitySrc = fs.readFileSync(
           path.join(REPO_ROOT, 'app/src/main/java/com/capyboop/paint/MainActivity.kt'),
           'utf8'
         );
         assert.match(
           mainActivitySrc,
-          /override fun onPageStarted[\s\S]*?bridge\.setModalOpen\(false\)[\s\S]*?isTrustedPageLoaded\s*=\s*CapyAndroidBridge\.isTrustedPageUrl\(url\)/,
-          'MainActivity.onPageStarted must reset bridge.setModalOpen(false) before updating isTrustedPageLoaded'
+          /override fun onPageStarted[\s\S]*?bridge\.resetModalState\(\)[\s\S]*?isTrustedPageLoaded\s*=\s*CapyAndroidBridge\.isTrustedPageUrl\(url\)/,
+          'MainActivity.onPageStarted must reset bridge.resetModalState() before updating isTrustedPageLoaded'
         );
 
         // deserializePuzzle rejects OOM region IDs, mismatched lengths & unaligned Int32Array

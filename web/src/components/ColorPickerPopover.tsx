@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { Palette, Pipette, Plus, RefreshCw, X } from 'lucide-react';
+import { Pipette, Plus, RefreshCw, X } from 'lucide-react';
 import { useFocusTrap } from '../hooks/useFocusTrap';
 import { COLORING_PALETTE_PRESETS, PaletteColor, PalettePreset } from '../types';
 import { NativeBridge } from '../services/NativeBridge';

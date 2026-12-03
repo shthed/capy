@@ -1,4 +1,5 @@
 import { SafeLocalStore } from '../storage/SafeLocalStore';
+import { reportSwallowed } from '../telemetry';
 import {
   MICROSOFT_CLIENT_ID_STORAGE_KEY,
   MICROSOFT_TOKEN_STORAGE_KEY,
@@ -135,8 +136,8 @@ export function loadCachedMicrosoftSession(): MicrosoftOAuthSession | null {
         sessionStorage.removeItem(scopedKey);
       }
     }
-  } catch {
-    // Ignore malformed sessionStorage payload
+  } catch (err) {
+    reportSwallowed('MicrosoftCloudSyncClient.loadCachedSession', err);
   }
   return null;
 }
@@ -150,8 +151,8 @@ export function saveCachedMicrosoftSession(session: MicrosoftOAuthSession): void
     if (typeof sessionStorage !== 'undefined') {
       sessionStorage.setItem(scopedKey, JSON.stringify(validated));
     }
-  } catch {
-    // Ignore sessionStorage restrictions
+  } catch (err) {
+    reportSwallowed('MicrosoftCloudSyncClient.saveCachedSession', err);
   }
 }
 
@@ -162,8 +163,8 @@ export function clearCachedMicrosoftSession(): void {
     if (typeof sessionStorage !== 'undefined') {
       sessionStorage.removeItem(scopedKey);
     }
-  } catch {
-    // Ignore storage errors
+  } catch (err) {
+    reportSwallowed('MicrosoftCloudSyncClient.clearCachedSession', err);
   }
 }
 
@@ -329,7 +330,8 @@ export class OneDriveAppFolderClient {
     }
     try {
       return (await res.json()) as T;
-    } catch {
+    } catch (err) {
+      reportSwallowed('MicrosoftCloudSyncClient.downloadJsonFile', err, { fileName });
       return null;
     }
   }

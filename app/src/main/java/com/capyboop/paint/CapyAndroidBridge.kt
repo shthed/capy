@@ -15,6 +15,7 @@ class CapyAndroidBridge(
     private val rootViewProvider: () -> View?,
     private val onModalStateChanged: (Boolean) -> Unit,
     private val onRequestPlayGamesSignIn: (() -> Unit)? = null,
+    private val onSignOutPlayGames: (() -> Unit)? = null,
     private val onSaveCloudSnapshot: ((String, String) -> Unit)? = null,
     private val onRequestCloudSnapshotPull: ((String) -> Unit)? = null,
     private val isPlayGamesConfiguredProvider: () -> Boolean = {
@@ -30,6 +31,7 @@ class CapyAndroidBridge(
         context = context,
         cloudDirProvider = { File(context.filesDir, CLOUD_FOLDER_NAME) },
         onRequestPlayGamesSignIn = onRequestPlayGamesSignIn,
+        onSignOutPlayGames = onSignOutPlayGames,
         onSaveCloudSnapshot = onSaveCloudSnapshot,
         onRequestCloudSnapshotPull = onRequestCloudSnapshotPull,
         isPlayGamesConfiguredProvider = isPlayGamesConfiguredProvider,
@@ -188,6 +190,12 @@ class CapyAndroidBridge(
     fun signInPlayGames(): String? {
         if (!originGuard()) return null
         return playGamesSnapshotDelegate.signInPlayGames()
+    }
+
+    @JavascriptInterface
+    fun signOutPlayGames() {
+        if (!originGuard()) return
+        playGamesSnapshotDelegate.signOutPlayGames()
     }
 
     @JavascriptInterface

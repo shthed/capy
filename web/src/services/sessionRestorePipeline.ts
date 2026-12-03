@@ -473,6 +473,10 @@ function applyPrebakedShareRestore(
   callbacks.onSyncUndoStack(buildUndoEntries(orderedIds));
   callbacks.onSyncRedoStack([]);
   callbacks.onSetHintRegionId(null);
+  callbacks.onResetActivePuzzleSessionStats(
+    prebakedSnap.id,
+    totalRegionCount > 0 && filledSet.size >= totalRegionCount
+  );
   deps.storage.saveActiveState({
     activeSnapshotId: prebakedSnap.id,
     activeColorId: initialColor,
