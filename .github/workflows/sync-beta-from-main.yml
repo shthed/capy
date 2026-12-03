@@ -383,10 +383,10 @@ jobs:
                 owner,
                 repo,
                 workflow_id: 'pr-review-gate.yml',
-                ref: 'main',
+                ref: headBranch,
                 inputs: { pr_number: String(pr.number) },
               });
-              core.info(`Dispatched pr-review-gate.yml for sync PR #${pr.number}.`);
+              core.info(`Dispatched pr-review-gate.yml on ref=${headBranch} for sync PR #${pr.number}.`);
             } catch (err) {
               core.warning(`Failed to dispatch pr-review-gate.yml for sync PR #${pr.number}: ${err.message}`);
             }

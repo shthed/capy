@@ -13,6 +13,10 @@
 - [ ] Documentation update
 - [ ] Build, CI, or test improvement
 
+## Human Testing
+
+<!-- Briefly describe how a human tester can verify this change (screen/mode, steps to perform, and expected result). -->
+
 ## Testing Performed
 
 Run from `web/` (or `npm run test:sanity` for docs-only changes):
