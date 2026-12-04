@@ -74,7 +74,7 @@
   <main>
     <nav class="nav" aria-label="Breadcrumb"><a href="./">&larr; Back to Capy Paint</a></nav>
     <h1>Capy Paint — Privacy Policy</h1>
-    <p class="meta">Effective Date: November 2026 &bull; Package: <code>com.capyboop.paint</code></p>
+    <p class="meta">Effective Date: December 2026 &bull; Package: <code>com.capyboop.paint</code></p>
 
     <p>
       Capy Paint is a relaxing color-by-number and free-coloring puzzle application available on Web
@@ -162,36 +162,39 @@
 
     <h2>6. 100% Ad-Free &amp; Privacy-First Anonymous Analytics</h2>
     <p>
-      Capy Paint is 100% ad-free across Web and Android, with zero advertising networks, zero
-      ad-personalization tracking, and zero analytics cookies. To understand page performance and
-      which puzzles or features work reliably, Capy Paint uses strictly cookie-less, privacy-first
-      measurement layers:
+      Capy Paint is 100% ad-free across Web and Android, with zero advertising networks and zero
+      cross-site ad tracking cookies. To understand page performance and which puzzles or features
+      work reliably, Capy Paint uses privacy-first measurement layers that respect your browser
+      privacy signals and in-app opt-out toggle:
     </p>
     <ul>
       <li><strong>Cloudflare Web Analytics (Real User Monitoring):</strong> Measures aggregate web
         page loads, country/device breakdowns, and Core Web Vitals (LCP, INP, CLS) without cookies
         or cross-site tracking.</li>
-      <li><strong>Optional Anonymous Gameplay Metrics (<code>POST /api/analytics</code> &amp; Cookieless Google Analytics 4):</strong>
+      <li><strong>Optional Anonymous Gameplay Metrics (<code>POST /api/analytics</code> &amp; Region-Aware Google Analytics 4):</strong>
         Sends non-personal event counts (such as session start/end, gallery puzzle starts and
         completions, feature adoption, and sanitized error categories) to our first-party Cloudflare
         Worker (<code>POST /api/analytics</code>, using an ephemeral in-memory per-tab session token
         never saved to disk) and, on Web builds when configured (suppressed inside the Android app),
         lazily forwards the same non-personal events to
-        <strong>Google Analytics 4</strong> in strict cookieless <em>Consent Mode v2</em>
-        (<code>analytics_storage</code>, <code>ad_storage</code>, <code>ad_user_data</code>, and
-        <code>ad_personalization</code> all denied; IP anonymization enabled; zero
-        <code>_ga</code> cookies or ad signals). Custom photo filenames, personal images, AI
-        prompts, room codes, display names, and emails are never sent. Metrics are automatically
-        disabled when your browser sends <em>Do Not Track</em> or <em>Global Privacy Control</em>,
-        and you can opt out at any time under
-        <em>Settings &rarr; Privacy &amp; Analytics &rarr; Anonymous Usage Analytics</em>.</li>
+        <strong>Google Analytics 4</strong> using region-aware <em>Consent Mode v2</em>
+        (<code>ad_storage</code>, <code>ad_user_data</code>, and <code>ad_personalization</code>
+        always denied globally, with Google Signals disabled). For visitors in the EEA, UK, and
+        Switzerland, <code>analytics_storage</code> defaults to <code>denied</code> so zero
+        <code>_ga</code> cookies are set. Outside those regions, <code>analytics_storage</code>
+        defaults to <code>granted</code> using first-party analytics cookies (<code>_ga</code>,
+        <code>_ga_*</code>) solely to aggregate anonymous gameplay and performance counts. Custom
+        photo filenames, personal images, AI prompts, room codes, display names, and emails are
+        never sent. Metrics are automatically disabled when your browser sends
+        <em>Do Not Track</em> or <em>Global Privacy Control</em>, and you can opt out at any time
+        under <em>Settings &rarr; Privacy &amp; Analytics &rarr; Anonymous Usage Analytics</em>.</li>
     </ul>
 
     <h2>7. Google Play Data Safety &amp; Account Summary</h2>
     <ul>
       <li><strong>Personal Photos &amp; Media:</strong> Processed 100% on-device; stored locally by default and backed up only to your own private BYOC cloud folder (Google Drive <code>appDataFolder</code>, Microsoft OneDrive, Apple iCloud / WebDAV, or Play Games Saved Games) if you opt in to Cloud Sync.</li>
       <li><strong>Optional Infinite Zoom AI Artwork:</strong> Strictly user-initiated; on Android, templates leave your device only when you manually share them to your chosen AI app (Gemini, ChatGPT, or Grok) or explicitly configure your own device-local API key / OpenRouter OAuth connection to call your chosen provider directly over encrypted HTTPS (<code>generativelanguage.googleapis.com</code>, <code>openrouter.ai</code>, <code>api.openai.com</code>, or <code>api.x.ai</code>). Puter.js is never included on Android, and Capy Paint never receives or stores your keys or artwork.</li>
-      <li><strong>Optional Anonymous Gameplay &amp; Diagnostic Metrics:</strong> Ephemeral, cookie-less gameplay interaction counts and error category diagnostics sent over encrypted HTTPS to <code>capypaint.com/api/analytics</code> and (when configured) cookieless Google Analytics 4 (Consent Mode v2 with ad and analytics storage denied); not linked to any user identity, never used for advertising, and opt-out capable under <em>Settings &rarr; Privacy &amp; Analytics</em>.</li>
+      <li><strong>Optional Anonymous Gameplay &amp; Diagnostic Metrics:</strong> Non-personal gameplay interaction counts and error category diagnostics sent over encrypted HTTPS to <code>capypaint.com/api/analytics</code> (cookie-less on Web and Android) and, on Web builds only (suppressed inside the Android app), region-aware Google Analytics 4 (Consent Mode v2: cookieless in EEA/UK/CH, first-party <code>_ga</code> analytics cookies elsewhere, all ad signals denied); not linked to any user identity, never used for advertising, and opt-out capable under <em>Settings &rarr; Privacy &amp; Analytics</em>.</li>
       <li><strong>Optional In-Game Feedback:</strong> Voluntary, user-initiated text submissions sent anonymously over encrypted HTTPS along with app version and platform only; not linked to any personal identity.</li>
       <li><strong>Account Profile &amp; Game Progress:</strong> Stored locally by default; synced via encrypted HTTPS only when you explicitly connect an optional cloud provider.</li>
       <li><strong>Account &amp; Data Deletion:</strong> You can play without an account, sign out at any time, and delete local saves from <em>Settings &rarr; Saves</em> or revoke app access from your cloud provider's account settings.</li>

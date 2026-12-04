@@ -9,6 +9,7 @@ export interface BackupCandidateValidator {
   hasRecognizedSettingsField?: (rec: Record<string, unknown>) => boolean;
   defaultSettingsKeys?: ReadonlySet<string>;
   isValidActiveStateRaw?: (trimmedRaw: string) => boolean;
+  isValidActiveStateObject?: (rec: Record<string, unknown>) => boolean;
 }
 
 interface BackupCandidateMetrics {
@@ -76,14 +77,80 @@ function isSnapshotsBackupKey(backupKey: string): boolean {
   return matchesScopedKey(backupKey, SNAPSHOTS_KEY);
 }
 
-function isEmptySnapshotsPayload(serialized: string): boolean {
+export function isEmptySnapshotsPayload(serialized: string): boolean {
   const trimmed = serialized.trim();
   if (trimmed.length === 0 || trimmed === '[]') return true;
-  try {
-    const parsed = JSON.parse(trimmed);
-    return Array.isArray(parsed) && parsed.length === 0;
-  } catch {
+  if (trimmed.charCodeAt(0) !== 91 || trimmed.charCodeAt(trimmed.length - 1) !== 93) {
     return false;
+  }
+  for (let i = 1; i < trimmed.length - 1; i++) {
+    const code = trimmed.charCodeAt(i);
+    if (code !== 32 && code !== 9 && code !== 10 && code !== 13) {
+      return false;
+    }
+  }
+  return true;
+}
+
+const storageCacheInvalidators = new Set<() => void>();
+let storageInvalidationListenerRegistered = false;
+
+export function getLocalStorageRef(): Storage | null {
+  return SafeLocalStore.getLocalStorageRef();
+}
+
+export function getNativeBridgeRef(): unknown {
+  return typeof window !== 'undefined'
+    ? ((window as unknown as { CapyAndroid?: unknown }).CapyAndroid ?? null)
+    : null;
+}
+
+export function registerStorageCacheInvalidator(invalidate: () => void): void {
+  storageCacheInvalidators.add(invalidate);
+  if (
+    storageInvalidationListenerRegistered ||
+    typeof window === 'undefined' ||
+    typeof window.addEventListener !== 'function'
+  ) {
+    return;
+  }
+  storageInvalidationListenerRegistered = true;
+  window.addEventListener('storage', () => {
+    for (const fn of storageCacheInvalidators) {
+      try {
+        fn();
+      } catch (err) {
+        reportSwallowed('BackupEngine.storageCacheInvalidator', err);
+      }
+    }
+  });
+}
+
+export function hasPendingWriteForKey(
+  storageKey: string,
+  backupKey: string,
+  expectedLocalRaw?: string
+): boolean {
+  const hasMismatchedPendingBackup =
+    pendingBackupWrites.has(backupKey) &&
+    (expectedLocalRaw === undefined || pendingBackupWrites.get(backupKey) !== expectedLocalRaw);
+  return (
+    hasMismatchedPendingBackup ||
+    pendingLocalHealWrites.has(storageKey) ||
+    staleNativeBackupKeys.has(backupKey) ||
+    quotaFailedLocalKeys.has(storageKey) ||
+    quotaFailedDeleteKeys.has(storageKey)
+  );
+}
+
+export function clearScheduledNativeBackup(backupKey: string): void {
+  pendingBackupWrites.delete(backupKey);
+  pendingBackupStorageKeys.delete(backupKey);
+  pendingForcedBackupKeys.delete(backupKey);
+  staleNativeBackupKeys.delete(backupKey);
+  if (!hasPendingFlushWork()) {
+    clearBackupFlushTimer();
+    backupFlushRetryAttempt = 0;
   }
 }
 
@@ -491,7 +558,11 @@ function inspectCandidate(
     };
   }
 
-  if (validator?.isValidActiveStateRaw && !validator.isValidActiveStateRaw(trimmed)) {
+  if (validator?.isValidActiveStateObject) {
+    if (!validator.isValidActiveStateObject(rec)) {
+      return base;
+    }
+  } else if (validator?.isValidActiveStateRaw && !validator.isValidActiveStateRaw(trimmed)) {
     return base;
   }
 

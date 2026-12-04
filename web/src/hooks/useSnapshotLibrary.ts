@@ -321,27 +321,55 @@ export interface HydratedLayerImagesHandle {
  * Loads and decodes all unique nested-layer image blobs from IndexedDB for
  * preview/PNG compositing, with deterministic cleanup via dispose().
  */
-export async function hydrateLayerImagesForPuzzle(
+function collectHydrationKeysForPuzzle(
   puzzle: PuzzleData | null | undefined,
-  reportScope: string
-): Promise<HydratedLayerImagesHandle> {
+  existingImages?: ReadonlyMap<string, LayerCanvasImageSource>,
+  targetScale?: number
+): { layerImages: Map<string, LayerCanvasImageSource>; keysToLoad: Set<string> } {
+  const layerImages = new Map<string, LayerCanvasImageSource>();
+  const keysToLoad = new Set<string>();
   const layers = puzzle?.nestedLayers;
   if (!Array.isArray(layers) || layers.length === 0) {
-    return { layerImages: undefined, dispose: () => {} };
+    return { layerImages, keysToLoad };
   }
-
-  const uniqueKeys = new Set<string>();
+  const pWidth = Math.max(1, puzzle?.width ?? 1);
+  const pHeight = Math.max(1, puzzle?.height ?? 1);
   for (let i = 0; i < layers.length; i++) {
-    const key = layers[i]?.imageBlobKey;
-    if (typeof key === 'string' && isSafeLayerImageKey(key)) {
-      uniqueKeys.add(key);
+    const layer = layers[i];
+    const key = layer?.imageBlobKey;
+    if (typeof key !== 'string' || !isSafeLayerImageKey(key)) continue;
+    if (targetScale !== undefined && layer?.worldBounds) {
+      const dw = layer.worldBounds.width * pWidth * targetScale;
+      const dh = layer.worldBounds.height * pHeight * targetScale;
+      if (dw < 0.5 || dh < 0.5) continue;
+    }
+    const existing = existingImages?.get(key);
+    if (existing) {
+      layerImages.set(key, existing);
+    } else {
+      keysToLoad.add(key);
     }
   }
-  if (uniqueKeys.size === 0) {
+  return { layerImages, keysToLoad };
+}
+
+export async function hydrateLayerImagesForPuzzle(
+  puzzle: PuzzleData | null | undefined,
+  reportScope: string,
+  options?: {
+    existingImages?: ReadonlyMap<string, LayerCanvasImageSource>;
+    targetScale?: number;
+  }
+): Promise<HydratedLayerImagesHandle> {
+  const { layerImages, keysToLoad } = collectHydrationKeysForPuzzle(
+    puzzle,
+    options?.existingImages,
+    options?.targetScale
+  );
+  if (layerImages.size === 0 && keysToLoad.size === 0) {
     return { layerImages: undefined, dispose: () => {} };
   }
 
-  const layerImages = new Map<string, LayerCanvasImageSource>();
   const cleanups: Array<() => void> = [];
   let disposed = false;
   const dispose = () => {
@@ -365,7 +393,7 @@ export async function hydrateLayerImagesForPuzzle(
     typeof URL.createObjectURL === 'function';
 
   await Promise.all(
-    Array.from(uniqueKeys).map(async (key) => {
+    Array.from(keysToLoad).map(async (key) => {
       try {
         const blob = await StorageService.loadImageBlob(key);
         if (!blob) return;

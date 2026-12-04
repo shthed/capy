@@ -4,12 +4,18 @@ import { computeSlotKeyForSnapshot, recordLocalSlotTombstone } from '../cloud/sl
 import { reportSwallowed } from '../telemetry';
 import { clearActiveState, loadActiveState } from './ActiveSessionStorage';
 import {
+  clearScheduledNativeBackup,
+  getLocalStorageRef,
   getMaxPersistedSnapshotTimestamp,
+  getNativeBridgeRef,
+  hasPendingWriteForKey,
   hasReadableNativeBackup,
   loadRawWithBackupFallback,
   parseTimestampMs,
+  registerStorageCacheInvalidator,
   writeLocalAndScheduleBackup,
 } from './BackupEngine';
+import { SafeLocalStore } from './SafeLocalStore';
 import {
   clearAllStores,
   collectReferencedLayerImageKeysStrict,
@@ -220,30 +226,44 @@ function stripInlinePreviews(
   });
 }
 
-function normalizeLoadedSnapshot(
-  s: SavedSnapshot,
-  metaTsById: Map<string, number>
-): { snapshot: SavedSnapshot; hadInlinePreview: boolean } {
-  const rawRec = s as unknown as Record<string, unknown>;
-  const metaTs = Object.prototype.hasOwnProperty.call(rawRec, 'metaUpdatedAt')
-    ? parseTimestampMs(rawRec.metaUpdatedAt)
-    : 0;
-  if (metaTs > 0) {
-    metaTsById.set(s.id, Math.max(metaTsById.get(s.id) ?? 0, metaTs));
-  }
-  const inlinePreview =
-    typeof s.previewDataUrl === 'string' && s.previewDataUrl.length > 0
-      ? s.previewDataUrl
-      : undefined;
-  let hadInlinePreview = false;
-  if (inlinePreview) {
-    hadInlinePreview = true;
-    setCachedPreview(s.id, inlinePreview);
-    void savePreviewDataUrl(s.id, inlinePreview);
-  }
-  const cachedPreview = inlinePreview || getCachedPreview(s.id);
-  const base: SavedSnapshot = {
+function cloneSnapshotRecord(s: SavedSnapshot, stripPreview: boolean = false): SavedSnapshot {
+  const copy: SavedSnapshot = {
     ...s,
+    filledRegionIds: Array.isArray(s.filledRegionIds) ? s.filledRegionIds.slice() : [],
+    ...(s.paintedRegionColors ? { paintedRegionColors: { ...s.paintedRegionColors } } : {}),
+    ...(Array.isArray(s.customPalette)
+      ? { customPalette: s.customPalette.map((c) => ({ ...c })) }
+      : {}),
+    ...(s.sourceRef ? { sourceRef: { ...s.sourceRef } } : {}),
+    ...(s.zoomTree
+      ? {
+          zoomTree: {
+            ...s.zoomTree,
+            ...(s.zoomTree.boundsInParent
+              ? { boundsInParent: { ...s.zoomTree.boundsInParent } }
+              : {}),
+            ...(Array.isArray(s.zoomTree.childSnapshotIds)
+              ? { childSnapshotIds: s.zoomTree.childSnapshotIds.slice() }
+              : {}),
+            ...(s.zoomTree.extendedSides
+              ? { extendedSides: { ...s.zoomTree.extendedSides } }
+              : {}),
+            ...(Array.isArray(s.zoomTree.selectedRegionIds)
+              ? { selectedRegionIds: s.zoomTree.selectedRegionIds.slice() }
+              : {}),
+          },
+        }
+      : {}),
+  };
+  if (stripPreview) {
+    delete copy.previewDataUrl;
+  }
+  return copy;
+}
+
+function normalizeSnapshotFields(s: SavedSnapshot): SavedSnapshot {
+  const base: SavedSnapshot = {
+    ...cloneSnapshotRecord(s, true),
     title: normalizeSnapshotTitle(s.title),
     filledRegionIds: Array.isArray(s.filledRegionIds)
       ? s.filledRegionIds.filter((id) => typeof id === 'number' && Number.isFinite(id))
@@ -266,26 +286,110 @@ function normalizeLoadedSnapshot(
         : 0,
   };
   delete (base as unknown as Record<string, unknown>).metaUpdatedAt;
+  return base;
+}
+
+function normalizeLoadedSnapshot(
+  s: SavedSnapshot,
+  metaTsById: Map<string, number>
+): { snapshot: SavedSnapshot; hadInlinePreview: boolean } {
+  const rawRec = s as unknown as Record<string, unknown>;
+  const metaTs = Object.prototype.hasOwnProperty.call(rawRec, 'metaUpdatedAt')
+    ? parseTimestampMs(rawRec.metaUpdatedAt)
+    : 0;
+  if (metaTs > 0) {
+    metaTsById.set(s.id, Math.max(metaTsById.get(s.id) ?? 0, metaTs));
+  }
+  const inlinePreview =
+    typeof s.previewDataUrl === 'string' && s.previewDataUrl.length > 0
+      ? s.previewDataUrl
+      : undefined;
+  let hadInlinePreview = false;
+  if (inlinePreview) {
+    hadInlinePreview = true;
+    setCachedPreview(s.id, inlinePreview);
+    void savePreviewDataUrl(s.id, inlinePreview);
+  }
+  const cachedPreview = inlinePreview || getCachedPreview(s.id);
+  const base = normalizeSnapshotFields(s);
   if (cachedPreview) {
     base.previewDataUrl = cachedPreview;
-  } else {
-    delete base.previewDataUrl;
   }
   return { snapshot: base, hadInlinePreview };
 }
 
-export function loadSnapshotsWithMeta(): {
+interface SnapshotsReadCache {
+  storageKey: string;
+  backupKey: string;
+  localRaw: string;
+  storageRef: Storage | null;
+  bridgeRef: unknown;
   snapshots: SavedSnapshot[];
   metaTsById: Map<string, number>;
+  maxTs: number;
+}
+
+let snapshotsCache: SnapshotsReadCache | null = null;
+registerStorageCacheInvalidator(() => {
+  snapshotsCache = null;
+});
+
+function getFreshSnapshotsCache(
+  storageKey: string,
+  backupKey: string
+): SnapshotsReadCache | null {
+  if (!snapshotsCache) return null;
+  if (
+    snapshotsCache.storageKey !== storageKey ||
+    snapshotsCache.backupKey !== backupKey ||
+    hasPendingWriteForKey(storageKey, backupKey, snapshotsCache.localRaw) ||
+    snapshotsCache.storageRef !== getLocalStorageRef() ||
+    snapshotsCache.bridgeRef !== getNativeBridgeRef()
+  ) {
+    return null;
+  }
+  const currentLocal = SafeLocalStore.getItem(storageKey);
+  if (typeof currentLocal !== 'string' || currentLocal !== snapshotsCache.localRaw) {
+    return null;
+  }
+  return snapshotsCache;
+}
+
+function loadSnapshotsWithMetaAndMaxTs(): {
+  snapshots: SavedSnapshot[];
+  metaTsById: Map<string, number>;
+  persistedMaxTs: number | null;
 } {
+  const storageKey = resolveScopedStorageKey(SNAPSHOTS_KEY);
+  const backupKey = resolveScopedBackupKey(SNAPSHOTS_KEY);
+  const cached = getFreshSnapshotsCache(storageKey, backupKey);
+  if (cached) {
+    const cachedSnapshots = cached.snapshots.map((snap) => {
+      const clone = cloneSnapshotRecord(snap, true);
+      const cachedPreview = getCachedPreview(snap.id);
+      if (cachedPreview) {
+        clone.previewDataUrl = cachedPreview;
+      }
+      return clone;
+    });
+    return {
+      snapshots: cachedSnapshots,
+      metaTsById: new Map(cached.metaTsById),
+      persistedMaxTs: cached.maxTs,
+    };
+  }
   const metaTsById = new Map<string, number>();
   try {
-    const storageKey = resolveScopedStorageKey(SNAPSHOTS_KEY);
-    const backupKey = resolveScopedBackupKey(SNAPSHOTS_KEY);
     const raw = loadRawWithBackupFallback(storageKey, backupKey, 'snapshots');
-    if (!raw) return { snapshots: [], metaTsById };
+    if (!raw) {
+      snapshotsCache = null;
+      return { snapshots: [], metaTsById, persistedMaxTs: null };
+    }
     const parsed = JSON.parse(raw);
-    if (!Array.isArray(parsed)) return { snapshots: [], metaTsById };
+    if (!Array.isArray(parsed)) {
+      snapshotsCache = null;
+      return { snapshots: [], metaTsById, persistedMaxTs: null };
+    }
     let hadLegacyInlinePreview = false;
     const valid = parsed.filter(
       (s): s is SavedSnapshot =>
@@ -303,19 +407,48 @@ export function loadSnapshotsWithMeta(): {
       if (res.hadInlinePreview) hadLegacyInlinePreview = true;
       return res.snapshot;
     });
+    let finalRaw = raw;
     if (hadLegacyInlinePreview) {
       const stripped = stripInlinePreviews(normalized, metaTsById);
-      writeLocalAndScheduleBackup(storageKey, backupKey, JSON.stringify(stripped), false);
+      finalRaw = JSON.stringify(stripped);
+      writeLocalAndScheduleBackup(storageKey, backupKey, finalRaw, false);
     }
-    return { snapshots: normalized, metaTsById };
+    const maxTs = getMaxSnapshotListTs(normalized, metaTsById);
+    const currentLocal = SafeLocalStore.getItem(storageKey);
+    if (
+      typeof currentLocal === 'string' &&
+      currentLocal === finalRaw &&
+      !hasPendingWriteForKey(storageKey, backupKey, finalRaw)
+    ) {
+      snapshotsCache = {
+        storageKey,
+        backupKey,
+        localRaw: finalRaw,
+        storageRef: getLocalStorageRef(),
+        bridgeRef: getNativeBridgeRef(),
+        snapshots: normalized.map((s) => cloneSnapshotRecord(s, true)),
+        metaTsById: new Map(metaTsById),
+        maxTs,
+      };
+    }
+    return { snapshots: normalized, metaTsById, persistedMaxTs: null };
   } catch (err) {
+    snapshotsCache = null;
     reportSwallowed('SnapshotStorage.loadSnapshotsWithMeta', err);
-    return { snapshots: [], metaTsById };
+    return { snapshots: [], metaTsById, persistedMaxTs: null };
   }
 }
 
+export function loadSnapshotsWithMeta(): {
+  snapshots: SavedSnapshot[];
+  metaTsById: Map<string, number>;
+} {
+  const res = loadSnapshotsWithMetaAndMaxTs();
+  return { snapshots: res.snapshots, metaTsById: res.metaTsById };
+}
+
 export function loadSnapshots(): SavedSnapshot[] {
-  return loadSnapshotsWithMeta().snapshots;
+  return loadSnapshotsWithMetaAndMaxTs().snapshots;
 }
 
 export function saveSnapshotsInternal(
@@ -337,15 +470,40 @@ export function saveSnapshotsInternal(
       (isEmpty && allowEmptyBackup) || (Boolean(options?.immediateBackup) && !skipBackup);
     const clearLocalOnFailure =
       Boolean(options?.clearLocalOnFailure) && !skipBackup && (isEmpty || hasReadableNativeBackup());
+    const storageKey = resolveScopedStorageKey(SNAPSHOTS_KEY);
+    const backupKey = resolveScopedBackupKey(SNAPSHOTS_KEY);
     writeLocalAndScheduleBackup(
-      resolveScopedStorageKey(SNAPSHOTS_KEY),
-      resolveScopedBackupKey(SNAPSHOTS_KEY),
+      storageKey,
+      backupKey,
       serialized,
       immediateBackup,
       skipBackup,
       clearLocalOnFailure
     );
+    const currentLocal = SafeLocalStore.getItem(storageKey);
+    if (
+      !skipBackup &&
+      typeof currentLocal === 'string' &&
+      currentLocal === serialized &&
+      !hasPendingWriteForKey(storageKey, backupKey, serialized)
+    ) {
+      const nextMetaTs = options?.metaTsById ? new Map(options.metaTsById) : new Map<string, number>();
+      const cachedNormalized = snapshots.map((s) => normalizeSnapshotFields(s));
+      snapshotsCache = {
+        storageKey,
+        backupKey,
+        localRaw: serialized,
+        storageRef: getLocalStorageRef(),
+        bridgeRef: getNativeBridgeRef(),
+        snapshots: cachedNormalized,
+        metaTsById: nextMetaTs,
+        maxTs: getMaxSnapshotListTs(cachedNormalized, nextMetaTs),
+      };
+    } else {
+      snapshotsCache = null;
+    }
   } catch (err) {
+    snapshotsCache = null;
     reportSwallowed('SnapshotStorage.saveSnapshotsInternal', err);
   }
 }
@@ -424,7 +582,7 @@ export function updateSnapshotProgress(
   fileSizeBytes?: number,
   resetEpoch?: number
 ): SavedSnapshot[] {
-  const { snapshots: list, metaTsById } = loadSnapshotsWithMeta();
+  const { snapshots: list, metaTsById, persistedMaxTs: cachedMaxTs } = loadSnapshotsWithMetaAndMaxTs();
   const prevListMaxTs = getMaxSnapshotListTs(list, metaTsById);
   const now = Date.now();
   let matched = false;
@@ -457,9 +615,13 @@ export function updateSnapshotProgress(
     return item;
   });
   if (matched) {
-    const storageKey = resolveScopedStorageKey(SNAPSHOTS_KEY);
-    const backupKey = resolveScopedBackupKey(SNAPSHOTS_KEY);
-    const persistedMaxTs = getMaxPersistedSnapshotTimestamp(storageKey, backupKey);
+    const persistedMaxTs =
+      cachedMaxTs !== null
+        ? cachedMaxTs
+        : getMaxPersistedSnapshotTimestamp(
+            resolveScopedStorageKey(SNAPSHOTS_KEY),
+            resolveScopedBackupKey(SNAPSHOTS_KEY)
+          );
     const effectivePrevMaxTs = Math.max(prevListMaxTs, persistedMaxTs);
     if (now <= prevItemTs || now <= effectivePrevMaxTs) {
       metaTsById.set(
@@ -481,7 +643,7 @@ export function updateSnapshotViewport(
   panOffsetX: number,
   panOffsetY: number
 ): SavedSnapshot[] {
-  const { snapshots: list, metaTsById } = loadSnapshotsWithMeta();
+  const { snapshots: list, metaTsById, persistedMaxTs: cachedMaxTs } = loadSnapshotsWithMetaAndMaxTs();
   let matched = false;
   const updated = list.map((item) => {
     if (item.id === id) {
@@ -496,10 +658,13 @@ export function updateSnapshotViewport(
     return item;
   });
   if (matched) {
-    const persistedMaxTs = getMaxPersistedSnapshotTimestamp(
-      resolveScopedStorageKey(SNAPSHOTS_KEY),
-      resolveScopedBackupKey(SNAPSHOTS_KEY)
-    );
+    const persistedMaxTs =
+      cachedMaxTs !== null
+        ? cachedMaxTs
+        : getMaxPersistedSnapshotTimestamp(
+            resolveScopedStorageKey(SNAPSHOTS_KEY),
+            resolveScopedBackupKey(SNAPSHOTS_KEY)
+          );
     metaTsById.set(id, computeNextSnapshotMetaTs(list, metaTsById, persistedMaxTs));
     saveSnapshotsInternal(updated, { metaTsById });
   }
@@ -798,6 +963,8 @@ export async function deleteSnapshot(
 }
 
 export async function clearAllSnapshots(timeoutMs?: number): Promise<void> {
+  snapshotsCache = null;
+  clearScheduledNativeBackup(resolveScopedBackupKey(SNAPSHOTS_KEY));
   saveSnapshots([], {
     allowEmptyBackup: true,
     immediateBackup: true,

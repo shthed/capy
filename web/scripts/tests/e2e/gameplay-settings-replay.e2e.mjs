@@ -780,8 +780,17 @@ export async function runGameplaySettingsReplayE2e(ctx) {
     await page.getByTestId('browser-storage-modal').waitFor({ state: 'visible', timeout: 5000 });
     await page.waitForFunction(
       () => {
-        const btn = document.querySelector('[data-testid="storage-close-btn"]');
-        return Boolean(btn && !btn.hasAttribute('disabled'));
+        const closeBtn = document.querySelector('[data-testid="storage-close-btn"]');
+        const refreshBtn = document.querySelector('[data-testid="storage-refresh-btn"]');
+        const actions = document.querySelector('[data-testid="storage-cleanup-actions"]');
+        const err = document.querySelector('[data-testid="storage-error"]');
+        return Boolean(
+          closeBtn &&
+            !closeBtn.hasAttribute('disabled') &&
+            refreshBtn &&
+            !refreshBtn.hasAttribute('disabled') &&
+            (actions || err)
+        );
       },
       null,
       { timeout: 5000 }

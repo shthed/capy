@@ -659,7 +659,7 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
       >
         <SettingToggleRow
           label="Anonymous Usage Analytics"
-          description="Share cookie-less gameplay counts and error categories (never photos, names, or personal data) to help improve Capy Paint"
+          description="Share anonymous gameplay counts and error categories (never photos, names, or ad data; cookieless in EEA/UK/CH) to help improve Capy Paint"
           checked={settings.anonymousAnalyticsEnabled !== false}
           onToggle={() =>
             updateSetting(

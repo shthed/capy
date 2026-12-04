@@ -421,6 +421,89 @@ function packRegionsToMetaFloat32(regions: Region[]): Float32Array {
   return regionMeta;
 }
 
+interface CachedNestedLayerPack {
+  regionMeta: Float32Array;
+  rleRegionMap: Uint8Array;
+  width: number;
+  height: number;
+  regionsRef: readonly Region[];
+  regionCount: number;
+}
+
+const cachedCompactNestedLayers = new WeakMap<Int32Array, CachedNestedLayerPack>();
+const cachedCompactPuzzleCoreBytes = new WeakMap<
+  PuzzleData,
+  { coreBytes: number; nestedCount: number; regionCount: number; paletteCount: number; pixelCount: number }
+>();
+
+function computeNestedLayerCoreBytes(regionCount: number, rleByteLength: number): number {
+  return rleByteLength + regionCount * REGION_META_STRIDE * 4 + 128;
+}
+
+function getOrPackNestedLayerBuffers(layer: NestedPuzzleLayer): CachedNestedLayerPack {
+  const cached = cachedCompactNestedLayers.get(layer.regionMap);
+  if (
+    cached &&
+    cached.width === layer.width &&
+    cached.height === layer.height &&
+    cached.regionsRef === layer.regions &&
+    cached.regionCount === layer.regions.length
+  ) {
+    return cached;
+  }
+  const packed: CachedNestedLayerPack = {
+    regionMeta: packRegionsToMetaFloat32(layer.regions),
+    rleRegionMap: encodeRegionMapRle(layer.regionMap),
+    width: layer.width,
+    height: layer.height,
+    regionsRef: layer.regions,
+    regionCount: layer.regions.length,
+  };
+  cachedCompactNestedLayers.set(layer.regionMap, packed);
+  return packed;
+}
+
+function compressNestedLayerRecord(layer: NestedPuzzleLayer): CompactNestedLayerRecordV2 {
+  assertSafeLayerKey(layer.layerId, 'layerId');
+  assertSafeLayerImageKey(layer.imageBlobKey, 'imageBlobKey');
+  if (!Number.isInteger(layer.depth) || layer.depth < 1 || layer.depth > MAX_ZOOM_DEPTH) {
+    throw new Error(`Invalid nested layer depth (${layer.depth})`);
+  }
+  if (
+    !Number.isInteger(layer.width) ||
+    !Number.isInteger(layer.height) ||
+    layer.width <= 0 ||
+    layer.height <= 0
+  ) {
+    throw new Error(
+      `Invalid nested layer dimensions (${String(layer.width)}x${String(layer.height)})`
+    );
+  }
+  const layerPixels = layer.width * layer.height;
+  if (!Number.isSafeInteger(layerPixels) || layerPixels <= 0 || layerPixels > MAX_PUZZLE_PIXELS) {
+    throw new Error(`Nested layer pixel count (${layerPixels}) exceeds limit (${MAX_PUZZLE_PIXELS})`);
+  }
+  assertValidWorldBounds(layer.worldBounds, 'nested layer worldBounds');
+  const opt = sanitizeNestedLayerOptionalFields(layer);
+  const packed = getOrPackNestedLayerBuffers(layer);
+  return {
+    layerId: layer.layerId,
+    depth: layer.depth,
+    worldBounds: {
+      x: layer.worldBounds.x,
+      y: layer.worldBounds.y,
+      width: layer.worldBounds.width,
+      height: layer.worldBounds.height,
+    },
+    width: layer.width,
+    height: layer.height,
+    regionMeta: packed.regionMeta,
+    rleRegionMap: packed.rleRegionMap,
+    imageBlobKey: layer.imageBlobKey,
+    ...opt,
+  };
+}
+
 /**
  * Compresses an in-memory `PuzzleData` into a `CompactPuzzleRecordV2` suitable for IndexedDB (~140x smaller).
  */
@@ -429,6 +512,7 @@ export function compressPuzzleRecord(puzzle: PuzzleData): CompactPuzzleRecordV2 
   const rleRegionMap = encodeRegionMapRle(puzzle.regionMap);
 
   let nestedLayers: CompactNestedLayerRecordV2[] | undefined;
+  let nestedBytes = 0;
   if (Array.isArray(puzzle.nestedLayers) && puzzle.nestedLayers.length > 0) {
     if (puzzle.nestedLayers.length > MAX_NESTED_LAYERS) {
       throw new Error(`Nested layer count (${puzzle.nestedLayers.length}) exceeds limit (${MAX_NESTED_LAYERS})`);
@@ -440,46 +524,22 @@ export function compressPuzzleRecord(puzzle: PuzzleData): CompactPuzzleRecordV2 
         throw new Error(`Duplicate nested layerId "${layer.layerId}"`);
       }
       seenLayerIds.add(layer.layerId);
-      assertSafeLayerImageKey(layer.imageBlobKey, 'imageBlobKey');
-      if (!Number.isInteger(layer.depth) || layer.depth < 1 || layer.depth > MAX_ZOOM_DEPTH) {
-        throw new Error(`Invalid nested layer depth (${layer.depth})`);
-      }
-      if (
-        !Number.isInteger(layer.width) ||
-        !Number.isInteger(layer.height) ||
-        layer.width <= 0 ||
-        layer.height <= 0
-      ) {
-        throw new Error(
-          `Invalid nested layer dimensions (${String(layer.width)}x${String(layer.height)})`
-        );
-      }
-      const layerPixels = layer.width * layer.height;
-      if (!Number.isSafeInteger(layerPixels) || layerPixels <= 0 || layerPixels > MAX_PUZZLE_PIXELS) {
-        throw new Error(`Nested layer pixel count (${layerPixels}) exceeds limit (${MAX_PUZZLE_PIXELS})`);
-      }
-      assertValidWorldBounds(layer.worldBounds, 'nested layer worldBounds');
-      const opt = sanitizeNestedLayerOptionalFields(layer);
-      return {
-        layerId: layer.layerId,
-        depth: layer.depth,
-        worldBounds: {
-          x: layer.worldBounds.x,
-          y: layer.worldBounds.y,
-          width: layer.worldBounds.width,
-          height: layer.worldBounds.height,
-        },
-        width: layer.width,
-        height: layer.height,
-        regionMeta: packRegionsToMetaFloat32(layer.regions),
-        rleRegionMap: encodeRegionMapRle(layer.regionMap),
-        imageBlobKey: layer.imageBlobKey,
-        ...opt,
-      };
+      const compactLayer = compressNestedLayerRecord(layer);
+      nestedBytes += computeNestedLayerCoreBytes(layer.regions.length, compactLayer.rleRegionMap.byteLength);
+      return compactLayer;
     });
   }
 
   const maxZoomDepth = validateMaxZoomDepth(puzzle.maxZoomDepth);
+  const metaBytes = puzzle.regions.length * REGION_META_STRIDE * 4;
+  const paletteBytes = puzzle.palette.length * 48;
+  cachedCompactPuzzleCoreBytes.set(puzzle, {
+    coreBytes: rleRegionMap.byteLength + metaBytes + paletteBytes + nestedBytes,
+    nestedCount: puzzle.nestedLayers?.length ?? 0,
+    regionCount: puzzle.regions.length,
+    paletteCount: puzzle.palette.length,
+    pixelCount: puzzle.regionMap.length,
+  });
 
   return {
     __capyCompactV2: 2,
@@ -498,17 +558,31 @@ export function compressPuzzleRecord(puzzle: PuzzleData): CompactPuzzleRecordV2 
  * Estimates the compact byte size of a puzzle (including all nested layers) + optional preview thumbnail.
  */
 export function estimateCompactPuzzleBytes(puzzle: PuzzleData, previewDataUrl?: string): number {
+  const previewBytes = previewDataUrl ? Math.ceil((previewDataUrl.length * 3) / 4) : 0;
+  const cachedPuzzle = cachedCompactPuzzleCoreBytes.get(puzzle);
+  const nestedCount = Array.isArray(puzzle.nestedLayers) ? puzzle.nestedLayers.length : 0;
+  if (
+    cachedPuzzle &&
+    cachedPuzzle.nestedCount === nestedCount &&
+    cachedPuzzle.regionCount === puzzle.regions.length &&
+    cachedPuzzle.paletteCount === puzzle.palette.length &&
+    cachedPuzzle.pixelCount === puzzle.regionMap.length
+  ) {
+    return cachedPuzzle.coreBytes + previewBytes;
+  }
   const rle = encodeRegionMapRle(puzzle.regionMap);
   const metaBytes = puzzle.regions.length * REGION_META_STRIDE * 4;
   const paletteBytes = puzzle.palette.length * 48;
   let nestedBytes = 0;
   if (Array.isArray(puzzle.nestedLayers)) {
     for (const layer of puzzle.nestedLayers) {
-      const layerRle = encodeRegionMapRle(layer.regionMap);
-      nestedBytes += layerRle.byteLength + layer.regions.length * REGION_META_STRIDE * 4 + 128;
+      const packedLayer = getOrPackNestedLayerBuffers(layer);
+      nestedBytes += computeNestedLayerCoreBytes(
+        layer.regions.length,
+        packedLayer.rleRegionMap.byteLength
+      );
     }
   }
-  const previewBytes = previewDataUrl ? Math.ceil((previewDataUrl.length * 3) / 4) : 0;
   return rle.byteLength + metaBytes + paletteBytes + nestedBytes + previewBytes;
 }
 

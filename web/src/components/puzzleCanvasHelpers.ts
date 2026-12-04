@@ -82,6 +82,9 @@ export interface LayerCanvasCache {
   silhouetteFilledRef?: ReadonlySet<number> | null;
   silhouetteFilledSize?: number;
   silhouetteIncludeFilled?: boolean;
+  silhouetteFilledVersion?: number;
+  highlightConfigVersion?: number;
+  highlightDirtyRegionIds?: Set<number> | null;
 }
 
 export interface UnifiedHitResult {
@@ -150,6 +153,10 @@ export interface DrawPuzzleLayersParams {
   selectionCanvas: HTMLCanvasElement | null;
   imageSmoothingEnabled?: boolean;
   imageSmoothingQuality?: ImageSmoothingQuality;
+  visLeft?: number;
+  visTop?: number;
+  visRight?: number;
+  visBottom?: number;
 }
 
 const INTERNAL_HIT_SCRATCH: UnifiedHitResult = { regionId: 0, layerId: null, depth: 0 };
@@ -441,6 +448,138 @@ export function computeHighlightOverlayAlpha(
       );
 }
 
+function writeRegionHighlightPixels(
+  data: Uint8ClampedArray,
+  width: number,
+  total: number,
+  borderMap: Uint8Array,
+  reg: Region,
+  fillR: number,
+  fillG: number,
+  fillB: number,
+  isBoundaryOnly: boolean,
+  hintFillStyle: HintFillStyle
+): boolean {
+  let wrote = false;
+  const pixels = reg.pixels;
+  for (let i = 0; i < pixels.length; i++) {
+    const idx = pixels[i];
+    if (idx < 0 || idx >= total) continue;
+    if (isBoundaryOnly && borderMap[idx] !== 1) continue;
+    if (!isBoundaryOnly && hintFillStyle !== 'SOLID') {
+      const px = idx % width;
+      const py = (idx - px) / width;
+      const keep =
+        hintFillStyle === 'CHECKER'
+          ? ((px >> 2) + (py >> 2)) % 2 === 0
+          : ((px + py) >> 2) % 2 === 0;
+      if (!keep) continue;
+    }
+    const pIdx = idx * 4;
+    data[pIdx] = fillR;
+    data[pIdx + 1] = fillG;
+    data[pIdx + 2] = fillB;
+    data[pIdx + 3] = 255;
+    wrote = true;
+  }
+  return wrote;
+}
+
+export function clearRegionHighlightPixels(
+  data: Uint8ClampedArray,
+  total: number,
+  reg: Region
+): void {
+  const pixels = reg.pixels;
+  for (let i = 0; i < pixels.length; i++) {
+    const idx = pixels[i];
+    if (idx < 0 || idx >= total) continue;
+    const pIdx = idx * 4;
+    data[pIdx] = 0;
+    data[pIdx + 1] = 0;
+    data[pIdx + 2] = 0;
+    data[pIdx + 3] = 0;
+  }
+}
+
+export function hasLayerHighlightCandidates(
+  regions: readonly Region[],
+  filledRegionIds: ReadonlySet<number>,
+  activeColorId: number,
+  hintRegionId: number | null,
+  highlightMatching: boolean
+): boolean {
+  for (let i = 0; i < regions.length; i++) {
+    const reg = regions[i];
+    if (filledRegionIds.has(reg.id)) continue;
+    if (reg.id === hintRegionId || (highlightMatching && reg.colorId === activeColorId)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+export function patchDirtyHighlightRegions(
+  data: Uint8ClampedArray,
+  width: number,
+  height: number,
+  borderMap: Uint8Array,
+  regionById: ReadonlyMap<number, Region>,
+  dirtyRegionIds: ReadonlySet<number>,
+  filledRegionIds: ReadonlySet<number>,
+  activeColorId: number,
+  hintRegionId: number | null,
+  highlightMatching: boolean,
+  highlightStyle: RegionHighlightStyle,
+  hintFillStyle: HintFillStyle,
+  hintColorArgb: number,
+  activePalRgb: Pick<PaletteColor, 'r' | 'g' | 'b'> | undefined
+): { minX: number; minY: number; maxX: number; maxY: number } | null {
+  if (!isValidGridDimensions(width, height) || dirtyRegionIds.size === 0) return null;
+  const total = width * height;
+  if (data.length < total * 4) return null;
+  const hr = (hintColorArgb >> 16) & 0xff;
+  const hg = (hintColorArgb >> 8) & 0xff;
+  const hb = hintColorArgb & 0xff;
+  const ar = activePalRgb ? activePalRgb.r : hr;
+  const ag = activePalRgb ? activePalRgb.g : hg;
+  const ab = activePalRgb ? activePalRgb.b : hb;
+  const isBoundaryOnly = highlightStyle === 'BOUNDARY_ONLY';
+  let minX = width;
+  let minY = height;
+  let maxX = -1;
+  let maxY = -1;
+
+  for (const rId of dirtyRegionIds) {
+    const reg = regionById.get(rId);
+    if (!reg) continue;
+    clearRegionHighlightPixels(data, total, reg);
+    if (!filledRegionIds.has(rId)) {
+      const isHinted = rId === hintRegionId;
+      const isActive = reg.colorId === activeColorId;
+      if (isHinted || (highlightMatching && isActive)) {
+        writeRegionHighlightPixels(
+          data,
+          width,
+          total,
+          borderMap,
+          reg,
+          isHinted ? hr : ar,
+          isHinted ? hg : ag,
+          isHinted ? hb : ab,
+          isBoundaryOnly,
+          hintFillStyle
+        );
+      }
+    }
+    if (reg.minX < minX) minX = reg.minX;
+    if (reg.minY < minY) minY = reg.minY;
+    if (reg.maxX > maxX) maxX = reg.maxX;
+    if (reg.maxY > maxY) maxY = reg.maxY;
+  }
+  return maxX >= minX && maxY >= minY ? { minX, minY, maxX, maxY } : null;
+}
+
 /**
  * Renders active-color and hinted-region highlights into a zeroed RGBA ImageData buffer
  * for either the root puzzle or any nested detail layer.
@@ -481,38 +620,75 @@ export function renderHighlightLayerToImageData(
     const isActive = reg.colorId === activeColorId;
     if (!isHinted && (!highlightMatching || !isActive)) continue;
 
-    const fillR = isHinted ? hr : ar;
-    const fillG = isHinted ? hg : ag;
-    const fillB = isHinted ? hb : ab;
-    const pixels = reg.pixels;
-
-    for (let i = 0; i < pixels.length; i++) {
-      const idx = pixels[i];
-      if (idx < 0 || idx >= total) continue;
-      if (isBoundaryOnly && borderMap[idx] !== 1) continue;
-
-      let shouldFill = true;
-      if (!isBoundaryOnly && hintFillStyle !== 'SOLID') {
-        const px = idx % width;
-        const py = (idx - px) / width;
-        shouldFill =
-          hintFillStyle === 'CHECKER'
-            ? ((px >> 2) + (py >> 2)) % 2 === 0
-            : ((px + py) >> 2) % 2 === 0;
-      }
-
-      if (shouldFill) {
-        const pIdx = idx * 4;
-        data[pIdx] = fillR;
-        data[pIdx + 1] = fillG;
-        data[pIdx + 2] = fillB;
-        data[pIdx + 3] = 255;
-        anyPixel = true;
-      }
+    if (
+      writeRegionHighlightPixels(
+        data,
+        width,
+        total,
+        borderMap,
+        reg,
+        isHinted ? hr : ar,
+        isHinted ? hg : ag,
+        isHinted ? hb : ab,
+        isBoundaryOnly,
+        hintFillStyle
+      )
+    ) {
+      anyPixel = true;
     }
   }
 
   return anyPixel;
+}
+
+export function releaseLayerHighlightBuffers(cache: LayerCanvasCache): void {
+  if (cache.highlightCanvas) {
+    cache.highlightCanvas.width = 0;
+    cache.highlightCanvas.height = 0;
+    cache.highlightCanvas = null;
+  }
+  cache.highlightImageData = null;
+  cache.hasHighlightPixels = false;
+  cache.highlightVersion = -1;
+  cache.highlightConfigVersion = -1;
+  cache.highlightDirtyRegionIds = null;
+}
+
+export function releaseLayerSelectionBuffers(cache: LayerCanvasCache): void {
+  if (cache.selectionCanvas) {
+    cache.selectionCanvas.width = 0;
+    cache.selectionCanvas.height = 0;
+    cache.selectionCanvas = null;
+  }
+  cache.selectionImageData = null;
+  cache.hasSelectionPixels = false;
+  cache.selectionVersion = -1;
+}
+
+/**
+ * Returns true when any swatch present in `prevPalette` was removed or modified
+ * in RGB channels in `nextPalette` (ignoring pure swatch appends from AI zooms).
+ */
+export function didExistingPaletteSwatchesChange(
+  prevPalette: readonly PaletteColor[] | null | undefined,
+  nextPalette: readonly PaletteColor[] | null | undefined
+): boolean {
+  if (!prevPalette || prevPalette === nextPalette) return false;
+  if (!nextPalette) return prevPalette.length > 0;
+  const nextById = new Map<number, PaletteColor>();
+  for (let i = 0; i < nextPalette.length; i++) {
+    const c = nextPalette[i];
+    if (c) nextById.set(c.id, c);
+  }
+  for (let i = 0; i < prevPalette.length; i++) {
+    const prev = prevPalette[i];
+    if (!prev) continue;
+    const next = nextById.get(prev.id);
+    if (!next || next.r !== prev.r || next.g !== prev.g || next.b !== prev.b) {
+      return true;
+    }
+  }
+  return false;
 }
 
 /**
@@ -561,6 +737,9 @@ export function disposeLayerCanvasCache(cache: LayerCanvasCache): void {
   cache.silhouetteFilledRef = null;
   cache.silhouetteFilledSize = -1;
   cache.silhouetteIncludeFilled = false;
+  cache.silhouetteFilledVersion = -1;
+  cache.highlightConfigVersion = -1;
+  cache.highlightDirtyRegionIds = null;
 }
 
 /**
@@ -1522,21 +1701,111 @@ function applyArtworkShadow(ctx: CanvasRenderingContext2D): void {
   ctx.shadowOffsetY = 6;
 }
 
+function getImageSourceDimensions(src: LayerImageSource): { w: number; h: number } {
+  const w =
+    typeof HTMLImageElement !== 'undefined' && src instanceof HTMLImageElement && src.naturalWidth > 0
+      ? src.naturalWidth
+      : src.width;
+  const h =
+    typeof HTMLImageElement !== 'undefined' && src instanceof HTMLImageElement && src.naturalHeight > 0
+      ? src.naturalHeight
+      : src.height;
+  return { w, h };
+}
+
+export function drawCroppedCanvasImage(
+  ctx: CanvasRenderingContext2D,
+  src: LayerImageSource,
+  wx: number,
+  wy: number,
+  ww: number,
+  wh: number,
+  visLeft: number,
+  visTop: number,
+  visRight: number,
+  visBottom: number,
+  padTexels: number = 2
+): void {
+  if (ww <= 0 || wh <= 0) return;
+  if (
+    !Number.isFinite(visLeft) ||
+    !Number.isFinite(visTop) ||
+    !Number.isFinite(visRight) ||
+    !Number.isFinite(visBottom)
+  ) {
+    ctx.drawImage(src, wx, wy, ww, wh);
+    return;
+  }
+  const clipL = Math.max(wx, visLeft);
+  const clipT = Math.max(wy, visTop);
+  const clipR = Math.min(wx + ww, visRight);
+  const clipB = Math.min(wy + wh, visBottom);
+  if (clipR <= clipL || clipB <= clipT) return;
+
+  if (clipL <= wx && clipR >= wx + ww && clipT <= wy && clipB >= wy + wh) {
+    ctx.drawImage(src, wx, wy, ww, wh);
+    return;
+  }
+
+  const { w: srcW, h: srcH } = getImageSourceDimensions(src);
+  if (srcW <= 0 || srcH <= 0) {
+    ctx.drawImage(src, wx, wy, ww, wh);
+    return;
+  }
+
+  const sx = Math.max(0, Math.floor(((clipL - wx) / ww) * srcW) - padTexels);
+  const sy = Math.max(0, Math.floor(((clipT - wy) / wh) * srcH) - padTexels);
+  const ex = Math.min(srcW, Math.ceil(((clipR - wx) / ww) * srcW) + padTexels);
+  const ey = Math.min(srcH, Math.ceil(((clipB - wy) / wh) * srcH) + padTexels);
+  const sw = ex - sx;
+  const sh = ey - sy;
+  if (sw <= 0 || sh <= 0) return;
+
+  if (sx === 0 && sy === 0 && sw === srcW && sh === srcH) {
+    ctx.drawImage(src, wx, wy, ww, wh);
+    return;
+  }
+
+  const dx = wx + (sx / srcW) * ww;
+  const dy = wy + (sy / srcH) * wh;
+  const dw = (sw / srcW) * ww;
+  const dh = (sh / srcH) * wh;
+  ctx.drawImage(src, sx, sy, sw, sh, dx, dy, dw, dh);
+}
+
 function drawMainPreview(
   ctx: CanvasRenderingContext2D,
-  params: DrawPuzzleLayersParams
+  params: DrawPuzzleLayersParams,
+  allowCrop: boolean = true
 ): void {
-  const { puzzle, sourceImage, hasTransparentMask, baseCanvas, maskedPreviewCanvas } = params;
+  const {
+    puzzle,
+    sourceImage,
+    hasTransparentMask,
+    baseCanvas,
+    maskedPreviewCanvas,
+    visLeft = NaN,
+    visTop = NaN,
+    visRight = NaN,
+    visBottom = NaN,
+  } = params;
+  const drawSrc = (src: LayerImageSource) => {
+    if (allowCrop && !hasTransparentMask) {
+      drawCroppedCanvasImage(ctx, src, 0, 0, puzzle.width, puzzle.height, visLeft, visTop, visRight, visBottom);
+    } else {
+      ctx.drawImage(src, 0, 0, puzzle.width, puzzle.height);
+    }
+  };
   if (hasTransparentMask) {
     if (maskedPreviewCanvas) {
-      ctx.drawImage(maskedPreviewCanvas, 0, 0);
+      drawSrc(maskedPreviewCanvas);
     } else if (baseCanvas) {
-      ctx.drawImage(baseCanvas, 0, 0);
+      drawSrc(baseCanvas);
     }
   } else if (sourceImage && sourceImage.complete) {
-    ctx.drawImage(sourceImage, 0, 0, puzzle.width, puzzle.height);
+    drawSrc(sourceImage);
   } else if (baseCanvas) {
-    ctx.drawImage(baseCanvas, 0, 0);
+    drawSrc(baseCanvas);
   }
 }
 
@@ -1544,19 +1813,28 @@ function drawPreviewLayers(
   ctx: CanvasRenderingContext2D,
   params: DrawPuzzleLayersParams
 ): void {
-  const { hasTransparentMask, showPreviewBorders, borderCanvas } = params;
+  const {
+    puzzle,
+    hasTransparentMask,
+    showPreviewBorders,
+    borderCanvas,
+    visLeft = NaN,
+    visTop = NaN,
+    visRight = NaN,
+    visBottom = NaN,
+  } = params;
 
   if (hasTransparentMask) {
     ctx.save();
     applyArtworkShadow(ctx);
-    drawMainPreview(ctx, params);
+    drawMainPreview(ctx, params, false);
     ctx.restore();
   } else {
-    drawMainPreview(ctx, params);
+    drawMainPreview(ctx, params, true);
   }
 
   if (showPreviewBorders && borderCanvas) {
-    ctx.drawImage(borderCanvas, 0, 0);
+    drawCroppedCanvasImage(ctx, borderCanvas, 0, 0, puzzle.width, puzzle.height, visLeft, visTop, visRight, visBottom);
   }
 }
 
@@ -1581,6 +1859,10 @@ function drawInteractiveLayers(
     highlightCanvas,
     maskedPreviewCanvas,
     selectionCanvas,
+    visLeft = NaN,
+    visTop = NaN,
+    visRight = NaN,
+    visBottom = NaN,
   } = params;
 
   if (baseCanvas) {
@@ -1590,7 +1872,7 @@ function drawInteractiveLayers(
       ctx.drawImage(baseCanvas, 0, 0);
       ctx.restore();
     } else {
-      ctx.drawImage(baseCanvas, 0, 0);
+      drawCroppedCanvasImage(ctx, baseCanvas, 0, 0, puzzle.width, puzzle.height, visLeft, visTop, visRight, visBottom);
     }
   }
 
@@ -1607,7 +1889,7 @@ function drawInteractiveLayers(
       hintIntensity,
       currentPulseAlpha
     );
-    ctx.drawImage(highlightCanvas, 0, 0);
+    drawCroppedCanvasImage(ctx, highlightCanvas, 0, 0, puzzle.width, puzzle.height, visLeft, visTop, visRight, visBottom);
     ctx.restore();
   }
 
@@ -1617,7 +1899,7 @@ function drawInteractiveLayers(
       if (maskedPreviewCanvas) {
         ctx.save();
         ctx.globalCompositeOperation = 'multiply';
-        ctx.drawImage(maskedPreviewCanvas, 0, 0);
+        drawCroppedCanvasImage(ctx, maskedPreviewCanvas, 0, 0, puzzle.width, puzzle.height, visLeft, visTop, visRight, visBottom);
         ctx.restore();
       }
     } else if (
@@ -1627,13 +1909,13 @@ function drawInteractiveLayers(
     ) {
       ctx.save();
       ctx.globalCompositeOperation = 'multiply';
-      ctx.drawImage(sourceImage, 0, 0, puzzle.width, puzzle.height);
+      drawCroppedCanvasImage(ctx, sourceImage, 0, 0, puzzle.width, puzzle.height, visLeft, visTop, visRight, visBottom);
       ctx.restore();
     }
   }
 
   if (isRegionSelectionMode && hasSelectionPixels && selectionCanvas) {
-    ctx.drawImage(selectionCanvas, 0, 0);
+    drawCroppedCanvasImage(ctx, selectionCanvas, 0, 0, puzzle.width, puzzle.height, visLeft, visTop, visRight, visBottom);
   }
 }
 
@@ -1647,11 +1929,14 @@ export function drawPuzzleBackdropIfOpaque(
   artScreenX: number,
   artScreenY: number,
   artScreenW: number,
-  artScreenH: number
+  artScreenH: number,
+  skipShadow: boolean = false
 ): void {
   if (hasTransparentMask) return;
   ctx.save();
-  applyArtworkShadow(ctx);
+  if (!skipShadow) {
+    applyArtworkShadow(ctx);
+  }
   ctx.fillStyle = '#ffffff';
   ctx.fillRect(artScreenX, artScreenY, artScreenW, artScreenH);
   ctx.restore();
@@ -1957,7 +2242,8 @@ export function resolveLayerImageSmoothing(
   texelRatio: number,
   isNestedLayer: boolean,
   hasVisibleDeeperChild: boolean,
-  out?: LayerSmoothingConfig
+  out?: LayerSmoothingConfig,
+  isGestureActive: boolean = false
 ): LayerSmoothingConfig {
   const safeRatio = Number.isFinite(texelRatio) && texelRatio > 0 ? texelRatio : 0;
   let enabled: boolean;
@@ -1968,14 +2254,18 @@ export function resolveLayerImageSmoothing(
     quality =
       (hasVisibleDeeperChild && safeRatio > PARENT_SMOOTH_TEXEL_THRESHOLD) ||
       (safeRatio > 0 && safeRatio < 1.0)
-        ? 'high'
+        ? isGestureActive
+          ? safeRatio < 1.0
+            ? 'medium'
+            : 'low'
+          : 'high'
         : 'low';
   } else if (safeRatio === 0 || safeRatio > PARENT_SMOOTH_TEXEL_THRESHOLD) {
     enabled = true;
-    quality = 'high';
+    quality = isGestureActive ? 'low' : 'high';
   } else {
     enabled = safeRatio < 1.0;
-    quality = 'high';
+    quality = isGestureActive && enabled ? 'medium' : 'high';
   }
 
   if (out) {
@@ -2051,12 +2341,32 @@ function countBits4(mask: number): number {
   return (mask & 1) + ((mask >> 1) & 1) + ((mask >> 2) & 1) + ((mask >> 3) & 1);
 }
 
-function consumeSilhouetteDir(outMask: Map<number, number>, key: number, dir: number): void {
+function consumeSilhouetteDir(
+  outMask: Map<number, number>,
+  key: number,
+  dir: number,
+  inCount: Map<number, number>,
+  stride: number,
+  openStarts: number[] | null
+): void {
   const mask = (outMask.get(key) ?? 0) & ~(1 << dir);
   if (mask === 0) {
     outMask.delete(key);
   } else {
     outMask.set(key, mask);
+  }
+  if (!openStarts) return;
+  const destKey = key + SILHOUETTE_DIR_DX[dir] + SILHOUETTE_DIR_DY[dir] * stride;
+  const prevIn = inCount.get(destKey) ?? 0;
+  const nextIn = prevIn > 0 ? prevIn - 1 : 0;
+  if (nextIn === 0) {
+    inCount.delete(destKey);
+  } else {
+    inCount.set(destKey, nextIn);
+  }
+  const destMask = outMask.get(destKey) ?? 0;
+  if (destMask !== 0 && countBits4(destMask) > nextIn) {
+    openStarts.push(destKey);
   }
 }
 
@@ -2076,6 +2386,8 @@ function traceMergedSilhouetteLoop(
   startDir: number,
   stride: number,
   outMask: Map<number, number>,
+  inCount: Map<number, number>,
+  openStarts: number[] | null,
   loopX: number[],
   loopY: number[],
   maxSteps: number
@@ -2088,7 +2400,7 @@ function traceMergedSilhouetteLoop(
   loopX.push(startX);
   loopY.push(startY);
 
-  consumeSilhouetteDir(outMask, startKey, startDir);
+  consumeSilhouetteDir(outMask, startKey, startDir, inCount, stride, openStarts);
   let curX = startX + SILHOUETTE_DIR_DX[startDir];
   let curY = startY + SILHOUETTE_DIR_DY[startDir];
   let dir = startDir;
@@ -2115,7 +2427,7 @@ function traceMergedSilhouetteLoop(
       loopX.push(curX);
       loopY.push(curY);
     }
-    consumeSilhouetteDir(outMask, curKey, nextDir);
+    consumeSilhouetteDir(outMask, curKey, nextDir, inCount, stride, openStarts);
     curX += SILHOUETTE_DIR_DX[nextDir];
     curY += SILHOUETTE_DIR_DY[nextDir];
     dir = nextDir;
@@ -2177,12 +2489,28 @@ function firstBitDir(mask: number): number {
   return -1;
 }
 
-function pickNextOpenChainStart(
+function collectOpenChainStarts(
+  outMask: Map<number, number>,
+  inCount: Map<number, number>
+): number[] {
+  const starts: number[] = [];
+  for (const [key, mask] of outMask) {
+    if (countBits4(mask) > (inCount.get(key) ?? 0)) {
+      starts.push(key);
+    }
+  }
+  return starts;
+}
+
+function popNextOpenChainStart(
+  openStarts: number[],
   outMask: Map<number, number>,
   inCount: Map<number, number>
 ): number | null {
-  for (const [key, mask] of outMask) {
-    if (countBits4(mask) > (inCount.get(key) ?? 0)) {
+  while (openStarts.length > 0) {
+    const key = openStarts.pop()!;
+    const mask = outMask.get(key) ?? 0;
+    if (mask !== 0 && countBits4(mask) > (inCount.get(key) ?? 0)) {
       return key;
     }
   }
@@ -2221,12 +2549,13 @@ export function extractLayerSilhouetteContours(
 
   const stride = width + 1;
   const maxSteps = totalEdges + 4;
+  const openStarts = skipFilledRegionIds ? collectOpenChainStarts(outMask, inCount) : null;
   const loopX: number[] = [];
   const loopY: number[] = [];
   const outSegments: number[] = [];
 
   while (outMask.size > 0) {
-    const openStart = skipFilledRegionIds ? pickNextOpenChainStart(outMask, inCount) : null;
+    const openStart = openStarts ? popNextOpenChainStart(openStarts, outMask, inCount) : null;
     let startKey: number;
     let mask: number;
     if (openStart !== null) {
@@ -2247,6 +2576,8 @@ export function extractLayerSilhouetteContours(
       startDir,
       stride,
       outMask,
+      inCount,
+      openStarts,
       loopX,
       loopY,
       maxSteps
@@ -2733,4 +3064,123 @@ export function bleedOpaqueEdgeIntoCoveredHoles(
     runCoveredHoleBleedPass(data, regionMap, width, height, minX, minY, maxX, maxY, parentWorldBounds, child, null);
   }
 }
+
+export function revokeOwnedObjectUrl(objUrl: string): void {
+  if (typeof URL !== 'undefined' && typeof URL.revokeObjectURL === 'function') {
+    URL.revokeObjectURL(objUrl);
+  }
+}
+
+export interface LayerHydrationPartition {
+  visible: readonly NestedPuzzleLayer[];
+  offscreen: readonly NestedPuzzleLayer[];
+  visibleKeys: Set<string>;
+}
+
+/**
+ * Splits nested layers into currently visible and offscreen buckets for async image hydration.
+ */
+export function partitionLayersForHydration(
+  layers: readonly NestedPuzzleLayer[],
+  puzzle: Pick<PuzzleData, 'width' | 'height'> | null | undefined,
+  scale: number,
+  offset: { x: number; y: number },
+  containerWidth: number,
+  containerHeight: number
+): LayerHydrationPartition {
+  const visibleKeys = new Set<string>();
+  if (layers.length === 0 || !puzzle || containerWidth <= 0 || containerHeight <= 0) {
+    return { visible: [], offscreen: layers, visibleKeys };
+  }
+  const baseScale = Math.min(containerWidth / puzzle.width, containerHeight / puzzle.height) * 0.92;
+  const effScale = scale * baseScale;
+  if (effScale <= 0) {
+    return { visible: [], offscreen: layers, visibleKeys };
+  }
+  const baseOffsetX = (containerWidth - puzzle.width * baseScale) / 2;
+  const baseOffsetY = (containerHeight - puzzle.height * baseScale) / 2;
+  const visLeft = (-offset.x - baseOffsetX) / effScale;
+  const visTop = (-offset.y - baseOffsetY) / effScale;
+  const visRight = visLeft + containerWidth / effScale;
+  const visBottom = visTop + containerHeight / effScale;
+
+  const visible: NestedPuzzleLayer[] = [];
+  const offscreen: NestedPuzzleLayer[] = [];
+  for (let i = 0; i < layers.length; i++) {
+    const layer = layers[i];
+    const b = layer?.worldBounds;
+    if (!b || !isValidNormalizedRect(b)) {
+      offscreen.push(layer);
+      continue;
+    }
+    const wx = b.x * puzzle.width;
+    const wy = b.y * puzzle.height;
+    const ww = b.width * puzzle.width;
+    const wh = b.height * puzzle.height;
+    if (wx + ww >= visLeft && wx <= visRight && wy + wh >= visTop && wy <= visBottom) {
+      visible.push(layer);
+      if (typeof layer.imageBlobKey === 'string' && layer.imageBlobKey.length > 0) {
+        visibleKeys.add(layer.imageBlobKey);
+      }
+    } else {
+      offscreen.push(layer);
+    }
+  }
+  return { visible, offscreen, visibleKeys };
+}
+
+function deleteOwnedHydratedEntry(
+  key: string,
+  hydratedImages: Map<string, HTMLImageElement>,
+  ownedUrls: Map<string, string>,
+  layerCaches?: Map<string, LayerCanvasCache>
+): void {
+  const url = ownedUrls.get(key);
+  if (url) {
+    revokeOwnedObjectUrl(url);
+    ownedUrls.delete(key);
+  }
+  hydratedImages.delete(key);
+  if (layerCaches) {
+    for (const cache of layerCaches.values()) {
+      if (cache.layerRef.imageBlobKey === key) {
+        cache.sourceImage = null;
+        cache.sourcePixels = null;
+        cache.lastMaskedPreviewImage = null;
+        cache.lastMode = null;
+        cache.lastImageLoaded = false;
+      }
+    }
+  }
+}
+
+/**
+ * Evicts offscreen hydrated layer images beyond `maxEntries` while keeping visible keys pinned.
+ */
+export function evictExcessHydratedLayerImages(
+  hydratedImages: Map<string, HTMLImageElement>,
+  ownedUrls: Map<string, string>,
+  layerCaches: Map<string, LayerCanvasCache>,
+  visibleKeys: ReadonlySet<string>,
+  maxEntries: number
+): void {
+  if (hydratedImages.size <= maxEntries) return;
+  const activeCacheKeys = new Set<string>();
+  for (const cache of layerCaches.values()) {
+    const k = cache.layerRef.imageBlobKey;
+    if (k) activeCacheKeys.add(k);
+  }
+  for (const key of hydratedImages.keys()) {
+    if (hydratedImages.size <= maxEntries) break;
+    if (visibleKeys.has(key) || activeCacheKeys.has(key)) continue;
+    deleteOwnedHydratedEntry(key, hydratedImages, ownedUrls);
+  }
+  if (hydratedImages.size <= maxEntries) return;
+  for (const key of hydratedImages.keys()) {
+    if (hydratedImages.size <= maxEntries) break;
+    if (visibleKeys.has(key)) continue;
+    deleteOwnedHydratedEntry(key, hydratedImages, ownedUrls, layerCaches);
+  }
+}
+
 
