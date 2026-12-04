@@ -1,4 +1,10 @@
-### 3.4.0 - 2026-12-03 (Production, Beta)
+### 3.4.1 - 2026-12-04 (Production, Beta)
+
+- [#757](../../pull/757) Add CI unit test coverage for automated issue workflow close and reopen state transitions, Pull Request safety checks, and input validation
+- [#755](../../pull/755) Fix Google Analytics 4 reporting with region-aware Consent Mode v2 (cookieless in EEA/UK/CH, first-party analytics elsewhere with ad signals denied), `app_name` event tagging, `?ga_debug=1` DebugView support, and updated privacy disclosures
+- [#756](../../pull/756) Reduce paint-tap storage overhead, reuse unchanged nested layer buffers and cached RLE records across Infinite Zoom transitions, add dirty-rect highlight patching, viewport-cropped canvas rendering, and screen-space labels for smoother deep zoom
+
+### 3.4.0 - 2026-12-03
 
 - [#739](../../pull/739) Fix cookieless analytics session and WebView guards, align CSP rules, harden Worker origin/413 checks, split MaskedLayerComposer to fix Vite chunk warnings, and make Windows tests portable
 - [#744](../../pull/744) Harden canvas rAF/2D context safety and scoped error boundaries, clear Co-op undo/redo/hint on epoch advance, detect Free-Color recolors and mid-flight sign-out in cloud sync, guard file export/share errors, clear Play Games cache on sign-out, and add the GCS Maven mirror
